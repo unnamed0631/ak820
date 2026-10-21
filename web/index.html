@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AJAZZ AK820 Control</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="topbar">
+        <div class="brand">
+          <div class="logo">AK</div>
+          <div>
+            <h1>AJAZZ AK820</h1>
+            <p class="muted">per-key RGB · WebHID · no install</p>
+          </div>
+        </div>
+        <div class="top-actions">
+          <span id="status" class="status">disconnected</span>
+          <button id="connect" class="primary">Connect keyboard</button>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="panel keyboard-panel">
+          <div class="panel-head">
+            <div>
+              <h2>Live preview</h2>
+              <p class="muted" id="backend-label">waiting for a device</p>
+            </div>
+            <div class="chips">
+              <span class="chip">click / drag to paint</span>
+              <span class="chip">right-click erases</span>
+            </div>
+          </div>
+          <div id="stage" class="stage">
+            <div
+              id="keyboard"
+              class="keyboard"
+              aria-label="AK820 keyboard layout"
+            ></div>
+          </div>
+          <p class="hint">
+            Chrome, Edge or another Chromium browser is required for WebHID.
+            Serve this folder over
+            <code>http://localhost</code> (for example
+            <code>python3 -m http.server 8080</code>) — WebHID is disabled on
+            <code>file://</code>.
+          </p>
+        </section>
+
+        <aside class="sidebar">
+          <section class="panel">
+            <h2>Device</h2>
+            <div id="device-info" class="device-info muted">
+              No device connected.
+            </div>
+            <div class="row">
+              <button id="refresh">Refresh</button>
+              <button id="disconnect" disabled>Disconnect</button>
+            </div>
+            <div id="legacy-mode-row" class="row" hidden>
+              <span class="muted">Legacy report</span>
+              <select id="legacy-mode">
+                <option value="auto">auto-detect</option>
+                <option value="idff">ID 0xFF + 16 bytes</option>
+                <option value="id00">ID 0 + 17 bytes</option>
+              </select>
+            </div>
+            <details class="details" id="open-help">
+              <summary>Linux: “Failed to open the device”</summary>
+              <p class="small">
+                Chrome needs read/write access to <code>/dev/hidraw*</code>.
+                Install the rule once, then unplug/replug the keyboard:
+              </p>
+              <pre>
+sudo cp 60-ak820.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger</pre>
+              <p class="small">
+                Also close the AJAZZ app, OpenRGB and SignalRGB. Pick the entry
+                whose collection is Vendor <code>0xFF1C</code> / Usage
+                <code>0x92</code>. A Flatpak or Snap browser may need extra
+                device access.
+              </p>
+              <p>
+                <a class="rule-link" href="60-ak820.rules" download
+                  >Download 60-ak820.rules</a
+                >
+                <a class="rule-link" href="#" id="show-all"
+                  >Show all HID interfaces</a
+                >
+              </p>
+            </details>
+            <details class="details">
+              <summary>Collections &amp; reports</summary>
+              <pre id="device-details"></pre>
+            </details>
+          </section>
+
+          <section class="panel">
+            <h2>Colour</h2>
+            <div class="row">
+              <input id="colour" type="color" value="#ffffff" />
+              <input id="hex" type="text" value="#ffffff" spellcheck="false" />
+              <button id="apply-colour" class="primary">Paint</button>
+            </div>
+            <div id="palette" class="palette"></div>
+            <label class="check"
+              ><input id="all-keys" type="checkbox" /> apply to all keys</label
+            >
+            <div class="row">
+              <span class="muted">Brightness</span>
+              <input
+                id="brightness"
+                type="range"
+                min="0"
+                max="100"
+                value="60"
+              />
+              <span id="brightness-value" class="value">60%</span>
+            </div>
+          </section>
+
+          <section class="panel">
+            <h2>Software effect</h2>
+            <select id="effect">
+              <option value="static">Static (painted colours)</option>
+              <option value="rainbow">Rainbow</option>
+              <option value="wave">Wave</option>
+              <option value="breathe">Breathe</option>
+              <option value="scan">Scan</option>
+              <option value="off">Off</option>
+            </select>
+            <div class="row">
+              <span class="muted">Speed</span>
+              <input
+                id="speed"
+                type="range"
+                min="0.2"
+                max="4"
+                step="0.1"
+                value="1"
+              />
+              <span id="speed-value" class="value">1.0×</span>
+            </div>
+            <div class="row">
+              <span class="muted">FPS</span>
+              <input id="fps" type="number" min="1" max="30" value="15" />
+            </div>
+          </section>
+
+          <section class="panel" id="firmware-panel">
+            <h2>Firmware effect <span class="tag">V2</span></h2>
+            <p class="muted small">
+              Stored on the keyboard and keeps running after the browser closes.
+            </p>
+            <select id="hw-mode"></select>
+            <div class="grid-3">
+              <label
+                >Bright
+                <input
+                  id="hw-brightness"
+                  type="number"
+                  min="0"
+                  max="4"
+                  value="3"
+              /></label>
+              <label
+                >Speed
+                <input id="hw-speed" type="number" min="0" max="4" value="2"
+              /></label>
+              <label
+                >Variant
+                <input id="hw-variant" type="number" min="0" max="3" value="0"
+              /></label>
+            </div>
+            <div class="row">
+              <label class="check"
+                ><input id="hw-random" type="checkbox" /> random colour</label
+              >
+              <select id="hw-direction" class="small-select">
+                <option value="0">left → right</option>
+                <option value="1">right → left</option>
+              </select>
+            </div>
+            <button id="apply-firmware" class="primary wide">
+              Apply firmware effect
+            </button>
+          </section>
+
+          <section class="panel">
+            <h2>Actions</h2>
+            <button id="send-once" class="primary wide">Send one frame</button>
+            <button id="store" class="wide">Store per-key colours (V2)</button>
+            <button id="stream" class="wide">Start live streaming</button>
+            <div class="row">
+              <button id="blackout">Blackout</button>
+              <button id="save">Save profile</button>
+              <button id="load">Load profile</button>
+            </div>
+            <input id="file" type="file" accept="application/json" hidden />
+          </section>
+
+          <section class="panel log-panel">
+            <h2>Log</h2>
+            <pre id="log"></pre>
+          </section>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

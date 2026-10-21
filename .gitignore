@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Vite
+node_modules/
+dist/
+build/
+*.spec
+
+# Analysis scratch (extracted app, REA/Ghidra, reference clones)
+work/
+
+# Build inputs / outputs
+*.exe
+*.AppImage
+.DS_Store
