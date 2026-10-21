@@ -19,7 +19,7 @@ LED-slot mapping were cross-checked against:
 
 The legacy 17-byte protocol was recovered by static analysis of the
 user-supplied `AJAZZ AK820 Keyboard.exe` installer and documented in
-`AK820_REVERSE_ENGINEERING.md`.
+`AGENT.md`.
 
 ## Tooling
 

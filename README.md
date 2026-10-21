@@ -149,7 +149,7 @@ data/layout.json             shared source layout
 tools/                       layout extraction and V2 slot annotation
 tests/                       Python tests
 web/tests/                   browser protocol tests
-AK820_REVERSE_ENGINEERING.md full protocol and reverse-engineering notes
+AGENT.md full protocol and reverse-engineering notes
 ```
 
 ## License

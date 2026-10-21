@@ -8,7 +8,7 @@
  *    (320F:505B, firmware V0103)
  *
  * The byte layouts here are mirrored by linux/ak820/protocol.py and
- * linux/ak820/evision.py. See AK820_REVERSE_ENGINEERING.md.
+ * linux/ak820/evision.py. See AGENT.md.
  */
 
 export type RGB = [number, number, number];

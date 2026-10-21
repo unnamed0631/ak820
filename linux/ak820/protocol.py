@@ -7,7 +7,7 @@ Everything in this module was recovered from the official 2023 Windows app
 The application sends 17-byte output reports through
 ``HidD_SetOutputReport``.  Each group of 13 LEDs is written with 12 reports:
 two banks (0x22 / 0x44), three colour channels (R/G/B), and two register
-pages (7 bytes + 6 bytes).  See ``AK820_REVERSE_ENGINEERING.md`` for the full
+pages (7 bytes + 6 bytes).  See ``AGENT.md`` for the full
 derivation and the uncertainty notes.
 
 This module is intentionally dependency-free so the CLI, the Tk GUI and the

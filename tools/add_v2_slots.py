@@ -6,7 +6,7 @@ The 320F:505B (wired AK820) firmware addresses LEDs as
 the hardware-verified mapping published by the MIT-licensed
 https://github.com/HaritMT25/evision-rgb project (originating from the
 official app's key map, command 0x07).  It is factual interface data; see
-AK820_REVERSE_ENGINEERING.md for attribution and the verification method.
+AGENT.md for attribution and the verification method.
 """
 
 from __future__ import annotations

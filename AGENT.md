@@ -830,7 +830,7 @@ protocol, and read/write state.
 
 ```text
 AJAZZ AK820 Keyboard.exe              original installer (analysis input)
-AK820_REVERSE_ENGINEERING.md           this document
+AGENT.md           this document
 README.md                              quick start
 LICENSE                                MIT (our source)
 NOTICE.md                              attribution / third-party notices
