@@ -534,10 +534,6 @@ class Ak820App(tk.Tk):
         ttk.Button(
             row, text="Permissions", command=self._permission_help
         ).pack(side="left", padx=(6, 0))
-        self.device_note = ttk.Label(
-            box, text="", style="PanelMuted.TLabel", wraplength=320
-        )
-        self.device_note.pack(fill="x", pady=(6, 0))
 
         # Colour
         box = section("COLOUR")
@@ -888,30 +884,22 @@ class Ak820App(tk.Tk):
         self.device_combo["values"] = values
         if values:
             self.device_combo.current(0)
-            self.status.config(text="", style="Muted.TLabel")
             best = self.devices[0]
             if best.descriptor_error and "permission" in best.descriptor_error.lower():
-                self.device_note.config(
-                    text="Found the keyboard, but /dev/hidraw is not readable. Install the udev rule (Permissions help).",
-                    style="PanelWarning.TLabel",
+                self.status.config(
+                    text="permission denied; install the udev rule",
+                    style="Warning.TLabel",
                 )
             else:
-                self.device_note.config(
-                    text=f"VID {best.vid:04x} · PID {best.pid:04x} · {self._kind_label(best)} protocol",
-                    style="PanelMuted.TLabel",
-                )
+                self.status.config(text="", style="Muted.TLabel")
         else:
             self.device_combo.set("no AK820 found")
             self.status.config(text="disconnected", style="Danger.TLabel")
-            if all_devices:
-                self.scan_note = (
-                    f"{len(all_devices)} hidraw node(s) exist, but none expose "
-                    "an AK820 lighting report."
-                )
-            else:
-                self.scan_note = "No /dev/hidraw nodes found."
-            self.device_note.config(
-                text=self.scan_note, style="PanelMuted.TLabel"
+            self.scan_note = (
+                f"{len(all_devices)} hidraw node(s) exist, but none expose "
+                "an AK820 lighting report."
+                if all_devices
+                else "No /dev/hidraw nodes found."
             )
         self._update_backend_ui()
         self._sync_device_screen()
