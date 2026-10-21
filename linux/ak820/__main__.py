@@ -187,6 +187,30 @@ def cmd_selftest() -> int:
     return 0
 
 
+def cmd_image_selftest() -> int:
+    if not screen.available():
+        print("Pillow is not available", file=sys.stderr)
+        return 1
+    from io import BytesIO
+
+    from PIL import Image
+
+    source = Image.new("RGB", (8, 6), (12, 34, 56))
+    for fmt in ("PNG", "JPEG"):
+        buffer = BytesIO()
+        source.save(buffer, format=fmt)
+        buffer.seek(0)
+        with Image.open(buffer) as decoded:
+            decoded.load()
+            if decoded.size != source.size:
+                raise RuntimeError(f"{fmt} size mismatch: {decoded.size}")
+            pixel = decoded.convert("RGB").getpixel((0, 0))
+            if fmt == "PNG" and pixel != (12, 34, 56):
+                raise RuntimeError("PNG pixel mismatch")
+        print(f"{fmt}: OK")
+    return 0
+
+
 def cmd_info(args) -> int:
     dev = choose_device(args.device)
     print(f"device: {dev.summary()}")
@@ -332,6 +356,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "selftest", help="validate layout and both report builders without hardware"
     )
+    sub.add_parser("image-selftest", help=argparse.SUPPRESS)
     sub.add_parser("doctor", help="check hidraw permissions and the udev rule")
 
     common = argparse.ArgumentParser(add_help=False)
@@ -405,6 +430,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_list()
     if command == "selftest":
         return cmd_selftest()
+    if command == "image-selftest":
+        return cmd_image_selftest()
     if command == "doctor":
         return cmd_doctor()
     if hasattr(args, "func"):
