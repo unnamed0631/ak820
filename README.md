@@ -1,79 +1,158 @@
-# AJAZZ AK820 Linux / WebHID control
+# AJAZZ AK820 Linux Software
 
-An independent, documented replacement for the Windows-only
-`AJAZZ AK820 Keyboard.exe`, with two frontends:
+Reverse-engineered software for AJAZZ AK820 keyboard.
+Made with REA.
 
-- **Browser app** (`web/`) — WebHID, no installation, Chrome/Edge.
-- **Linux AppImage** (`dist/AJAZZ-AK820-x86_64.AppImage`) — Tk + hidraw,
-  self-contained, plus an `ak820` CLI.
+- **Linux app** (`linux/`) — Tk GUI, CLI and an AppImage.
+- **Browser app** (`web/`) — no installation required, Chromium only.
 
-It supports both lighting protocols found while reverse engineering:
+## Releases
 
-| Device                                                    | Protocol                           | Status                                                                                          |
-| --------------------------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `320F:505B` “Evision AK820” (wired, firmware V0103)       | EVision V2, 64-byte vendor reports | verified on hardware: config read, firmware effects, live streaming, persistent per-key colours |
-| `0C45:1007` (the revision targeted by the 2023 installer) | 17-byte output reports             | recovered by static analysis; no device available to test                                       |
+Download the prebuilt Linux AppImage from the
+[releases page](https://github.com/PlexTDM/ak820/releases).
 
-Read the full write-up: **[AK820_REVERSE_ENGINEERING.md](AK820_REVERSE_ENGINEERING.md)**.
+| Release                                                    | Asset                             |
+| ---------------------------------------------------------- | --------------------------------- |
+| [v1](https://github.com/PlexTDM/ak820/releases/tag/v1)     | `AJAZZ-AK820-x86_64.AppImage`     |
 
-![Browser UI](docs/browser.png)
+## Linux app
 
-## Quick start
+Requires Python 3.10+ with Tk and Pillow for the screen effect.
 
-### Browser
-
-```bash
-cd web
-python3 -m http.server 8080
-# open http://localhost:8080 in Chrome or Edge
-```
-
-Click **Connect keyboard**, pick the AK820, and paint keys. The page
-auto-detects V2 vs legacy. WebHID does not work on `file://` and is not
-available in Firefox/Safari.
-
-### AppImage
+### Build and run
 
 ```bash
+./linux/build-appimage.sh
 chmod +x dist/AJAZZ-AK820-x86_64.AppImage
 ./dist/AJAZZ-AK820-x86_64.AppImage
 ```
 
-For non-root access to `/dev/hidraw*`, install the udev rule once:
+The build creates `work/venv-app`, runs PyInstaller and downloads
+`appimagetool` on first use. If FUSE is unavailable, add
+`--appimage-extract-and-run` to the command.
+
+Install the hidraw permission rule once:
 
 ```bash
 sudo ./linux/install-udev.sh
 # unplug/replug the keyboard
 ```
 
-CLI:
+![Browser UI](docs/browser.png)
+
+## Browser app
+
+Requires Chrome, Edge or another Chromium browser. WebHID needs a secure
+context: `http://localhost` or HTTPS. It does not work on `file://` and is not
+available in Firefox or Safari.
 
 ```bash
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run list
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run doctor
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run selftest
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run info
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run effect --mode breath --hw-brightness 3 --color 00a0ff
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run stream --effect rainbow --fps 15
-./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run send --color ff0000
+cd web
+bun i
+bun run dev
+# http://localhost:8080
 ```
 
-From the source tree, use `python3 linux/ak820_main.py <command>` instead.
-
-## Build
+On Linux, Chrome needs read/write access to `/dev/hidraw*`. Install the udev
+rule once, then replug the keyboard
 
 ```bash
-./linux/build-appimage.sh
-# -> dist/AJAZZ-AK820-x86_64.AppImage
+sudo cp web/public/60-ak820.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger
 ```
 
-The build uses PyInstaller in `work/venv-app` and downloads `appimagetool`
-on first use.
+Close the AJAZZ app, OpenRGB and SignalRGB first. In the device picker, choose
+the entry whose collection is Vendor `0xFF1C` / Usage `0x92`.
 
-## Safety
+### CLI
 
-Only documented lighting commands are implemented. The tools never write
-keymaps, macros, capabilities or firmware. Persistent per-key colours use the
-same 384-byte custom-colour area as the official app and are read back for
-verification. Use at your own risk; see the legal and safety notes in the
-full document.
+The AppImage opens the GUI when run without arguments. Commands are also
+available through `--appimage-extract-and-run`:
+
+```bash
+APP="./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run"
+
+$APP list
+$APP doctor
+$APP selftest
+$APP info
+$APP effect --mode breath --hw-brightness 3 --color 00a0ff
+$APP stream --effect rainbow --fps 15
+$APP stream --effect screen --fps 15 --screen-interval 1.0
+$APP send --color ff0000
+$APP off
+```
+
+From the source tree, use `PYTHONPATH=linux python3 -m ak820 <command>`.
+
+| Command    | Purpose                                              |
+| ---------- | ---------------------------------------------------- |
+| `list`     | List hidraw devices and output reports               |
+| `doctor`   | Check permissions and the udev rule                  |
+| `selftest` | Validate layout and packet builders without hardware |
+| `info`     | Read the V2 configuration block                      |
+| `effect`   | Set a firmware effect (V2 only)                      |
+| `stream`   | Stream a software effect                             |
+| `send`     | Send one colour, or store it persistently on V2      |
+| `off`      | Black out the keyboard                               |
+
+`stream` accepts `--effect`, `--fps` (1–30), `--speed`, `--duration` and
+`--screen-interval` (screen effect only, 0.1–10 seconds). Use `--device
+/dev/hidrawN` to select a specific interface.
+
+### Screen effect and theme
+
+The **Screen** effect captures the desktop in a background thread and fades each
+key to the new sampled colour. On KDE Plasma it uses KWin's `ScreenShot2` D-Bus
+API (PyGObject when available, otherwise `gdbus`), falling back to `spectacle`,
+`grim` or ImageMagick `import`.
+
+Override theme detection with `AK820_THEME`:
+
+```bash
+AK820_THEME=dark  ./dist/AJAZZ-AK820-x86_64.AppImage
+AK820_THEME=light ./dist/AJAZZ-AK820-x86_64.AppImage
+AK820_THEME="$HOME/.local/share/color-schemes/MyScheme.colors" \
+  ./dist/AJAZZ-AK820-x86_64.AppImage
+```
+
+Without KDE configuration, the app uses a built-in dark palette.
+
+## Development
+
+```bash
+# Python tests (no keyboard or KDE session required)
+PYTHONPATH=linux python3 -m unittest discover -s tests -v
+
+# Web checks
+cd web
+bun install
+bun run typecheck
+bun test
+bun run build
+```
+
+`vp check` formats, lints and type-checks the web app. The Tk live-theme test is
+skipped automatically when no display is available.
+
+### Project layout
+
+```text
+linux/ak820/                 Tk GUI, CLI, hidraw, protocols, theme, screen capture
+linux/build-appimage.sh      PyInstaller + AppImage build
+web/                         TypeScript WebHID app (Tailwind CSS + SCSS)
+web/app.ts                   browser UI
+web/protocol.ts              protocol builders and software effects
+web/layout.json              key/LED/slot map used by the browser
+data/layout.json             shared source layout
+tools/                       layout extraction and V2 slot annotation
+tests/                       Python tests
+web/tests/                   browser protocol tests
+AK820_REVERSE_ENGINEERING.md full protocol and reverse-engineering notes
+```
+
+## License
+
+MIT — see [LICENSE](LICENSE). Third-party attributions, vendor material and
+trademarks are listed in [NOTICE.md](NOTICE.md).

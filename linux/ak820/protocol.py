@@ -16,8 +16,8 @@ browser implementation can share the exact same byte layout.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from typing import Iterable, Sequence
 
 VID = 0x0C45
 PID = 0x1007

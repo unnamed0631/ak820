@@ -17,3 +17,6 @@ work/
 *.exe
 *.AppImage
 .DS_Store
+
+# Python tool caches
+.ruff_cache/

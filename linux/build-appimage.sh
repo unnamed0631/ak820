@@ -16,6 +16,11 @@ if [[ ! -x "$PYINSTALLER" ]]; then
   "$VENV/bin/pip" install --upgrade pip pyinstaller
 fi
 
+if ! "$VENV/bin/python" -c "import PIL" 2>/dev/null; then
+  echo "==> installing Pillow for the screen effect"
+  "$VENV/bin/pip" install pillow
+fi
+
 echo "==> PyInstaller build"
 rm -rf "$ROOT/build/AJAZZ-AK820" "$ROOT/dist/AJAZZ-AK820"
 "$PYINSTALLER" \
@@ -26,6 +31,7 @@ rm -rf "$ROOT/build/AJAZZ-AK820" "$ROOT/dist/AJAZZ-AK820"
   --add-data "$ROOT/linux/ak820/ak820.png:data" \
   --add-data "$ROOT/linux/60-ak820.rules:data" \
   --hidden-import ak820.gui \
+  --hidden-import PIL.Image \
   --collect-submodules ak820 \
   --paths "$ROOT/linux" \
   "$ROOT/linux/ak820_main.py"

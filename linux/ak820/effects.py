@@ -2,19 +2,21 @@
 
 The official Windows application renders lighting effects on the host and
 streams per-key colours; the keyboard itself is a dumb RGB surface.  This
-module reproduces a useful subset (static, rainbow, wave, breathe, scan, off)
-with the same per-LED indexing.
+module reproduces a useful subset (static, rainbow, wave, breathe, scan,
+screen, off) with the same per-LED indexing.  ``screen`` samples the desktop
+through :mod:`ak820.screen` and maps it onto the key positions.
 """
 
 from __future__ import annotations
 
 import colorsys
 import math
-from typing import Mapping, Sequence
+from collections.abc import Mapping, Sequence
 
+from . import screen
 from .protocol import BLACK, RGB
 
-EFFECTS = ("static", "rainbow", "wave", "breathe", "scan", "off")
+EFFECTS = ("static", "rainbow", "wave", "breathe", "scan", "screen", "off")
 
 
 def _clamp(v: float) -> int:
@@ -33,6 +35,7 @@ def effect_leds(
     led_count: int,
     keys: Sequence[dict],
     speed: float = 1.0,
+    screen_interval: float = screen.DEFAULT_MAX_AGE,
 ) -> list[RGB]:
     """Return one RGB value per protocol LED index.
 
@@ -48,6 +51,10 @@ def effect_leds(
         return [BLACK] * led_count
     if effect == "static":
         return [get(i) for i in range(led_count)]
+    if effect == "screen":
+        return screen.screen_leds(
+            t, base, led_count, keys, speed=speed, max_age=screen_interval
+        )
 
     # Normalised key positions for spatial effects.
     max_x = max((k["x"] + k["w"] for k in keys), default=1) or 1

@@ -18,7 +18,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import backends, evision, hidraw
+from . import backends, evision, hidraw, screen
 from .effects import EFFECTS, effect_leds
 from .protocol import BLACK, REPORT_LEN, RGB, frame_reports, group_reports, hexdump
 from .resources import layout_path
@@ -28,6 +28,30 @@ VERSION = "0.1.1"
 
 def load_layout() -> dict:
     return json.loads(layout_path().read_text(encoding="utf-8"))
+
+
+def parse_fps(value: str) -> int:
+    try:
+        fps = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("FPS must be an integer 1..30") from exc
+    if not 1 <= fps <= 30:
+        raise argparse.ArgumentTypeError("FPS must be 1..30")
+    return fps
+
+
+def parse_screen_interval(value: str) -> float:
+    try:
+        interval = float(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            "screen interval must be a number 0.1..10.0"
+        ) from exc
+    if not 0.1 <= interval <= 10.0:
+        raise argparse.ArgumentTypeError(
+            "screen interval must be 0.1..10.0 seconds"
+        )
+    return interval
 
 
 def parse_hex(value: str) -> RGB:
@@ -43,7 +67,7 @@ def parse_hex(value: str) -> RGB:
 
 
 def percent_to_alpha(percent: float) -> int:
-    return max(0, min(255, int(round(percent * 255 / 100))))
+    return max(0, min(255, round(percent * 255 / 100)))
 
 
 def choose_device(path: str | None) -> hidraw.HidrawDevice:
@@ -128,7 +152,7 @@ def cmd_doctor() -> int:
         print("\nThe keyboard is present but this user cannot read/write the hidraw node.")
         print("Install the rule, reload udev, then unplug/replug the keyboard:")
         print("  sudo ./linux/install-udev.sh")
-        print("  # or: sudo cp web/60-ak820.rules /etc/udev/rules.d/")
+        print("  # or: sudo cp web/public/60-ak820.rules /etc/udev/rules.d/")
         print("  sudo udevadm control --reload-rules && sudo udevadm trigger")
         print("Then retry: ak820 doctor")
         return 1
@@ -212,6 +236,9 @@ def cmd_stream(args) -> int:
     base = {k["led"]: args.color for k in keys}
     alpha = percent_to_alpha(args.brightness)
     print(f"streaming {args.effect} to {dev.path} at {args.fps} fps; Ctrl+C to stop")
+    screen.configure_sampler(
+        args.effect == "screen", args.screen_interval
+    )
     start = time.monotonic()
     frames = 0
     last = start
@@ -225,6 +252,7 @@ def cmd_stream(args) -> int:
                 layout["led_count"],
                 keys,
                 speed=args.speed,
+                screen_interval=args.screen_interval,
             )
             if backend.kind == "v2":
                 backend.send_frame(leds, alpha, keys)
@@ -241,11 +269,12 @@ def cmd_stream(args) -> int:
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
+        screen.stop_sampler()
         if backend.kind == "v2":
             try:
                 backend.end_stream()
-            except Exception:
-                pass
+            except (OSError, evision.ProtocolError) as exc:
+                print(f"warning: could not stop stream: {exc}", file=sys.stderr)
         backend.close()
     return 0
 
@@ -331,7 +360,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="base colour (RRGGBB)",
     )
     stream.add_argument("--effect", choices=EFFECTS, default="rainbow")
-    stream.add_argument("--fps", type=int, default=15, help="1..30 (default 15)")
+    stream.add_argument(
+        "--fps", type=parse_fps, default=15, help="1..30 (default 15)"
+    )
+    stream.add_argument(
+        "--screen-interval",
+        type=parse_screen_interval,
+        default=1.0,
+        help=(
+            "background capture interval in seconds, 0.1..10.0 "
+            "(default 1.0)"
+        ),
+    )
     stream.add_argument("--speed", type=float, default=1.0)
     stream.add_argument(
         "--duration", type=float, default=0, help="seconds; 0 = until Ctrl+C"
@@ -342,8 +382,8 @@ def build_parser() -> argparse.ArgumentParser:
         "effect", parents=[common], help="set a firmware effect (V2 only)"
     )
     effect.add_argument("--mode", choices=evision.MODES, default="normal")
-    effect.add_argument("--hw-brightness", type=int, choices=range(0, 5), default=3)
-    effect.add_argument("--hw-speed", type=int, choices=range(0, 5), default=2)
+    effect.add_argument("--hw-brightness", type=int, choices=range(5), default=3)
+    effect.add_argument("--hw-speed", type=int, choices=range(5), default=2)
     effect.add_argument("--direction", type=int, choices=(0, 1), default=0)
     effect.add_argument("--random", action="store_true")
     effect.add_argument("--variant", type=int, choices=(0, 1, 2, 3), default=None)

@@ -16,7 +16,7 @@ from pathlib import Path
 DEFAULT_XML = Path("work/app/Skin/XML/DeviceXml/keyboarddevice.xml")
 DEFAULT_OUT = Path("data/layout.json")
 
-BTN_RE = re.compile(r"<DeviceKeyButton\b[^>]*>", re.S)
+BTN_RE = re.compile(r"<DeviceKeyButton\b[^>]*>", re.DOTALL)
 ATTR_RE = re.compile(r'([A-Za-z_][\w-]*)="([^"]*)"')
 
 

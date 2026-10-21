@@ -500,6 +500,19 @@ one begin/end transaction, and verifies the readback.
 | `06` | Normal / static | `0D` | Wave     |      |                  |
 | `07` | Reaction        | `0E` | Cartoon  |      |                  |
 
+The official app does not expose direction and variant for every mode. Its
+`FUN_00415010` handler maps the visible controls as follows:
+
+| Field     | Modes                                              | Values                                                       |
+| --------- | -------------------------------------------------- | ------------------------------------------------------------ |
+| direction | Serpentine (`03`), Roll (`0C`), Speed (`12`)        | `0` = Clockwise / Down to up / Outside in; `1` = opposite   |
+| variant   | Surmount (`11`)                                    | `0..3`                                                       |
+| colorset  | Custom (`14`)                                      | colour area, stored in the same byte as variant              |
+
+All other modes must omit these fields. Sending `variant` to a non-Surmount
+mode overwrites the custom colour-area byte; the desktop app therefore hides
+the controls and only adds the fields that the selected mode supports.
+
 ### 7.7 LED indices
 
 `slot = column * 8 + row` in a 16×8 matrix (128 slots). The AK820 populates 82.
@@ -578,7 +591,7 @@ flowchart TB
   L[data/layout.json<br/>82 keys · legacy LED · V2 slot]
   P[shared protocol logic]
   L --> P
-  P --> W[web/<br/>WebHID JS]
+  P --> W[web/<br/>WebHID TS]
   P --> A[linux/ak820<br/>Python + hidraw]
   A --> C[CLI: list/info/send/effect/stream/off]
   A --> G[Tk GUI]
@@ -600,15 +613,17 @@ Each key has: `name`, `label`, `led` (legacy), `slot` (V2), `x`, `y`, `w`,
 
 ### 8.2 Browser (WebHID)
 
-Files: `web/index.html`, `web/styles.css`, `web/app.js`, `web/protocol.js`,
-`web/layout.json`, `web/serve.sh`.
+Files: `web/index.html`, `web/styles/main.scss`, `web/app.ts`, `web/protocol.ts`,
+`web/types.ts`, `web/layout.json`, `web/package.json`, `web/vite.config.ts`,
+`web/tailwind.config.cjs`, `web/postcss.config.cjs`, `web/public/60-ak820.rules`.
 
 ![Browser UI](docs/browser.png)
 
 ```bash
 cd web
-python3 -m http.server 8080
-# http://localhost:8080 in Chrome/Edge
+bun install
+bun run dev          # http://localhost:8080 in Chrome/Edge
+bun run build        # static bundle in web/dist/
 ```
 
 Features:
@@ -630,7 +645,7 @@ for legacy is auto-detected; the app falls back to report ID 0 if `0xFF` fails.
 
 ### 8.3 AppImage + CLI
 
-Files: `linux/ak820/{protocol,evision,hidraw,backends,effects,gui,__main__}.py`,
+Files: `linux/ak820/{protocol,evision,hidraw,backends,effects,screen,theme,gui,__main__}.py`,
 `linux/ak820_main.py`, `linux/ak820.desktop`, `linux/60-ak820.rules`,
 `linux/build-appimage.sh`.
 
@@ -644,6 +659,8 @@ Files: `linux/ak820/{protocol,evision,hidraw,backends,effects,gui,__main__}.py`,
   --mode breath --hw-brightness 3 --hw-speed 2 --color 00a0ff
 ./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run stream \
   --effect rainbow --fps 15 --duration 10
+./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run stream \
+  --effect screen --fps 15 --screen-interval 1.0 --duration 10
 ./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run send --color ff0000
 ./dist/AJAZZ-AK820-x86_64.AppImage --appimage-extract-and-run off
 ```
@@ -653,7 +670,22 @@ From the source tree, replace the AppImage prefix with
 
 The GUI has a scrollable sidebar, a live canvas preview, per-key painting,
 software effects, firmware effects, persistent custom colours, live streaming,
-profiles and a log.
+profiles and a log. It reads the active KDE Plasma colour scheme and fonts at
+startup and re-applies them when the system theme changes; `AK820_THEME` can
+force `dark`, `light`, `kde` or a specific `.colors` file.
+
+The desktop app also:
+
+- scans hidraw devices every two seconds and shows only a no-device screen when
+  none is present;
+- accepts live FPS `1..30` (the keyboard's maximum);
+- provides a **Screen** software effect that mirrors the desktop, using KWin
+  `ScreenShot2` over D-Bus (via PyGObject or `gdbus`) when available and
+  `spectacle` / `grim` / ImageMagick `import` otherwise; a background sampler
+  captures every 0.1–10 s (default 1 s) and each key fades to the new sampled
+  colour between captures;
+- shows the firmware direction selector only for Serpentine, Roll and Speed,
+  and the variant selector only for Surmount (section 7.6).
 
 **Permissions.** `/dev/hidraw*` is usually root-only. Install the bundled rule:
 
@@ -668,7 +700,7 @@ without running the app as root. The rule covers both `320F:505B` and
 
 **Build.** `./linux/build-appimage.sh` creates a venv, runs PyInstaller
 (onedir), assembles an AppDir and calls `appimagetool` (downloaded on first
-run). The output is about 40 MB. The AppImage has no FUSE requirement when run
+run). The output is about 46 MB. The AppImage has no FUSE requirement when run
 with `--appimage-extract-and-run`.
 
 ### 8.4 Protocol modules
@@ -678,9 +710,9 @@ with `--appimage-extract-and-run`.
   writes, direct streaming.
 - `linux/ak820/backends.py` — selects legacy vs V2 and maps 116 legacy LED
   colours to 128 V2 slots.
-- `web/protocol.js` — JavaScript mirror of both builders and the effects.
+- `web/protocol.ts` — TypeScript mirror of both builders and the effects.
 
-`linux/ak820/__main__.py selftest` and `web/protocol.js` are kept in sync; the
+`linux/ak820/__main__.py selftest` and `web/protocol.ts` are kept in sync; the
 known V2 `read caps` packet is asserted in both.
 
 ---
@@ -724,8 +756,11 @@ flowchart LR
 | V2 transport/state machine | simulated echo device: info, set_effect, set_custom + readback, 7 direct chunks, direct end   |
 | Layout extraction          | 82 visible keys, 116 legacy LEDs, 82 unique V2 slots                                          |
 | Browser smoke test         | headless Chromium: 82 keys rendered, 82 distinct rainbow colours, no console errors           |
-| AppImage                   | built (40 MB), `selftest` passes                                                              |
+| AppImage                   | built (46 MB), `selftest` passes, screen stream verified via `gdbus`                           |
 | Tk GUI                     | launches without exceptions (6 s smoke run)                                                   |
+| Desktop no-device state    | controls hidden; auto-refresh switches back when a device is found                            |
+| Desktop Screen effect      | KWin `ScreenShot2` via PyGObject/`gdbus`, background sampler, fading transitions verified     |
+| Firmware capability UI     | direction only for Serpentine/Roll/Speed; variant only for Surmount                           |
 | Hardware, 320F:505B        | `info` read; `effect` write + readback; `stream`; `send --live`; `send` persistent + readback |
 | Browser WebHID             | user-confirmed working after installing the udev rule                                         |
 | Legacy hardware            | not present                                                                                   |
@@ -746,6 +781,7 @@ python3 linux/ak820_main.py info      # reads config, no writes
 python3 linux/ak820_main.py send --color ff0000 --live
 python3 linux/ak820_main.py effect --mode breath --hw-brightness 3
 python3 linux/ak820_main.py stream --effect rainbow --fps 10 --duration 10
+python3 linux/ak820_main.py stream --effect screen --fps 15 --duration 10
 ```
 
 If anything goes wrong, `off` blacks the LEDs and unplugging the keyboard
@@ -801,16 +837,19 @@ NOTICE.md                              attribution / third-party notices
 data/layout.json                       82 keys, LED + V2 slot map
 tools/extract_layout.py                XML -> layout
 tools/add_v2_slots.py                  V2 slot annotation
-web/index.html, styles.css, app.js     browser frontend
-web/protocol.js                        JS protocol/effect core
+web/index.html, styles/main.scss       browser frontend (Tailwind + SCSS)
+web/app.ts, protocol.ts, types.ts      TypeScript app and protocol core
 web/layout.json                        copy of data/layout.json
-web/serve.sh                           localhost server helper
+web/package.json, vite.config.ts       Bun/Vite dev server and static build
+web/public/60-ak820.rules              downloadable udev rule
 docs/browser.png                       browser UI screenshot
 linux/ak820/protocol.py                legacy 17-byte builder
 linux/ak820/evision.py                 EVision V2 driver
 linux/ak820/hidraw.py                  hidraw enumeration/descriptor parser
 linux/ak820/backends.py                protocol selection
 linux/ak820/effects.py                 software effects
+linux/ak820/screen.py                  desktop capture for the screen effect
+linux/ak820/theme.py                   KDE Plasma palette/font detection
 linux/ak820/gui.py                     Tk GUI
 linux/ak820/__main__.py                CLI
 linux/ak820_main.py                    entry point

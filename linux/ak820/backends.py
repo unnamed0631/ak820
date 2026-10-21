@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from collections.abc import Sequence
 
 from . import evision, hidraw
 from .protocol import RGB, frame_reports, scale_channel

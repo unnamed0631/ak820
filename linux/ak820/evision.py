@@ -107,6 +107,54 @@ MODE_ALIASES = {
     "starlight": 0x0A,
 }
 
+# Per-mode controls exposed by the official app (verified in FUN_00415010).
+# Direction is a two-way choice whose labels depend on the effect; the protocol
+# byte stays 0/1.  Variants reuse the colorset byte at offset 18 and only the
+# Surmount effect (0x11) exposes them.  Custom (0x14) uses that byte for colour
+# areas, not variants.
+DIRECTION_LABELS = {
+    0x03: ("Clockwise", "Anticlockwise"),
+    0x0C: ("Down to up", "Up to down"),
+    0x12: ("Outside in", "Inside out"),
+}
+VARIANT_MODES = frozenset({0x11})
+
+
+def mode_id(mode: str | int) -> int:
+    """Resolve a mode name, alias or numeric id to a documented mode id."""
+    if isinstance(mode, str):
+        key = mode.lower().replace(" ", "_")
+        if key not in MODES and key not in MODE_ALIASES:
+            raise ValueError(f"unknown mode {mode!r}")
+        mode = MODES.get(key, MODE_ALIASES.get(key))
+    value = int(mode)
+    if value not in MODE_NAMES:
+        raise ValueError(f"mode {mode!r} is not a documented lighting mode")
+    return value
+
+
+def direction_labels(mode: str | int) -> tuple[str, str] | None:
+    return DIRECTION_LABELS.get(mode_id(mode))
+
+
+def supports_direction(mode: str | int) -> bool:
+    return mode_id(mode) in DIRECTION_LABELS
+
+
+def supports_variant(mode: str | int) -> bool:
+    return mode_id(mode) in VARIANT_MODES
+
+
+def direction_value(mode: str | int, label: str) -> int:
+    labels = direction_labels(mode)
+    if labels is None:
+        return 0
+    try:
+        return labels.index(label)
+    except ValueError:
+        return 0
+
+
 CONFIG_LEN = 0x1D
 O_PROFILE, O_MODE, O_BRIGHT, O_SPEED, O_DIR, O_RANDOM, O_RGB, O_COLORSET = (
     0,
@@ -297,6 +345,7 @@ class V2Device:
 
     def info(self) -> Info:
         cfg = self.read_config(CONFIG_LEN)
+        red, green, blue = cfg[O_RGB : O_RGB + 3]
         return Info(
             mode=MODE_NAMES.get(cfg[O_MODE], f"0x{cfg[O_MODE]:02x}"),
             mode_id=cfg[O_MODE],
@@ -304,7 +353,7 @@ class V2Device:
             speed=cfg[O_SPEED],
             direction=cfg[O_DIR],
             random=bool(cfg[O_RANDOM]),
-            color="%02x%02x%02x" % tuple(cfg[O_RGB : O_RGB + 3]),
+            color=f"{red:02x}{green:02x}{blue:02x}",
             colorset=cfg[O_COLORSET],
             raw=cfg,
         )
@@ -312,17 +361,7 @@ class V2Device:
     # ------------------------------------------------------------- writes
     def _apply_fields(self, cfg: bytearray, **fields) -> bytearray:
         if fields.get("mode") is not None:
-            mode = fields["mode"]
-            if isinstance(mode, str):
-                key = mode.lower().replace(" ", "_")
-                if key not in MODES and key not in MODE_ALIASES:
-                    raise ValueError(f"unknown mode {mode!r}")
-                mode_id = MODES.get(key, MODE_ALIASES.get(key))
-            else:
-                mode_id = int(mode)
-            if mode_id not in MODE_NAMES:
-                raise ValueError(f"mode {mode!r} is not a documented lighting mode")
-            cfg[O_MODE] = mode_id
+            cfg[O_MODE] = mode_id(fields["mode"])
         if fields.get("brightness") is not None:
             value = int(fields["brightness"])
             if not 0 <= value <= MAX_BRIGHTNESS:

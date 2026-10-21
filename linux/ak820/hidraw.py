@@ -154,7 +154,6 @@ def parse_report_descriptor(desc: bytes) -> list[OutputReport]:
     stack: list[dict] = []
     local_usages: list[tuple[int, int | None]] = []
     collections: list[tuple[int, int | None]] = []
-    usage_min = usage_max = None
     outputs: list[OutputReport] = []
     i = 0
     while i < len(desc):
@@ -190,10 +189,6 @@ def parse_report_descriptor(desc: bytes) -> list[OutputReport]:
         elif itype == 2:  # Local
             if tag == 0x0:
                 local_usages.append((g["usage_page"], value))
-            elif tag == 0x1:
-                usage_min = value
-            elif tag == 0x2:
-                usage_max = value
         elif itype == 0:  # Main
             if tag == 0x9:  # Output
                 bits = g["report_size"] * g["report_count"]
@@ -228,7 +223,6 @@ def parse_report_descriptor(desc: bytes) -> list[OutputReport]:
                 if collections:
                     collections.pop()
             local_usages = []
-            usage_min = usage_max = None
     return outputs
 
 

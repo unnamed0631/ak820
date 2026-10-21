@@ -133,7 +133,7 @@ class Theme:
 
 
 def _clamp(v: float) -> int:
-    return max(0, min(255, int(round(v))))
+    return max(0, min(255, round(v)))
 
 
 def parse_color(value: str | None) -> str | None:
@@ -281,7 +281,10 @@ def _kread(group: str, key: str) -> str | None:
             try:
                 out = subprocess.run(
                     [exe, "--file", "kdeglobals", "--group", group, "--key", key],
-                    capture_output=True, text=True, timeout=2,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
                 )
                 if out.returncode == 0 and out.stdout.strip():
                     return out.stdout.strip()
@@ -358,7 +361,7 @@ def fallback_theme(dark: bool = True, name: str | None = None) -> Theme:
     palette = dict(FALLBACK_DARK if dark else FALLBACK_LIGHT)
     name = name or ("Built-in dark" if dark else "Built-in light")
     family = "Sans"
-    return _build_theme(name, "built-in fallback", palette, f"{family},10,-1,5,400", f"Monospace,10,-1,5,400", dark)
+    return _build_theme(name, "built-in fallback", palette, f"{family},10,-1,5,400", "Monospace,10,-1,5,400", dark)
 
 
 def load_kde_theme() -> Theme:
@@ -391,7 +394,6 @@ def load_kde_theme() -> Theme:
     window_bg = c("Colors:Window", "BackgroundNormal", FALLBACK_DARK["bg"])
     window_fg = c("Colors:Window", "ForegroundNormal", FALLBACK_DARK["text"])
     view_bg = c("Colors:View", "BackgroundNormal", window_bg)
-    view_fg = c("Colors:View", "ForegroundNormal", window_fg)
     button_bg = c("Colors:Button", "BackgroundNormal", window_bg)
     button_fg = c("Colors:Button", "ForegroundNormal", window_fg)
     selection_bg = c("Colors:Selection", "BackgroundNormal", FALLBACK_DARK["accent"])
@@ -433,6 +435,47 @@ def load_kde_theme() -> Theme:
     font = _option([kdeglobals], "General", "font")
     fixed = _option([kdeglobals], "General", "fixed")
     return _build_theme(scheme_name or "KDE Plasma", source, colors, font, fixed, dark)
+
+
+def source_paths() -> list[Path]:
+    """Existing config files that influence :func:`load_system_theme`."""
+    override = (os.environ.get("AK820_THEME") or "").strip()
+    if override.lower() in {"dark", "light"}:
+        return []
+    if override and override.lower() not in {"kde", "auto"}:
+        path = Path(override).expanduser()
+        return [path] if path.is_file() else []
+    existing = [path for path in _kdeglobals_paths() if path.is_file()]
+    if not existing:
+        return []
+    parser = configparser.RawConfigParser(strict=False, interpolation=None)
+    parser.optionxform = str
+    for path in existing:
+        try:
+            parser.read(path, encoding="utf-8")
+        except (OSError, configparser.Error):
+            pass
+    scheme_name = _option([parser], "General", "ColorScheme") or ""
+    paths = existing + [path for path in _scheme_paths(scheme_name) if path.is_file()]
+    seen = set()
+    out = []
+    for path in paths:
+        if path not in seen:
+            seen.add(path)
+            out.append(path)
+    return out
+
+
+def signature() -> tuple[tuple[str, int, int], ...]:
+    """Cheap fingerprint used to detect live KDE colour/font changes."""
+    entries = []
+    for path in source_paths():
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        entries.append((str(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(entries)
 
 
 def load_system_theme(override: str | None = None) -> Theme:
@@ -479,8 +522,8 @@ def load_system_theme(override: str | None = None) -> Theme:
     if override.lower() == "kde" or is_kde_session():
         try:
             return load_kde_theme()
-        except Exception:
-            pass
+        except Exception:  # noqa: BLE001 - fall back if KDE files are malformed
+            return fallback_theme(True)
     return fallback_theme(True)
 
 
