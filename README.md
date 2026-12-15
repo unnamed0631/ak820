@@ -82,8 +82,7 @@ bun run dev
 
 Build static files with `bun run build` (output in `web/dist/`). The web app
 mirrors the desktop feature set: painting, software effects, firmware-effect
-preview simulation, V2 firmware writes, profiles and live streaming. Screen
-colour capture is desktop-only.
+preview simulation, V2 firmware writes, profiles and live streaming.
 
 ## CLI
 
