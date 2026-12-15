@@ -10,8 +10,8 @@ two banks (0x22 / 0x44), three colour channels (R/G/B), and two register
 pages (7 bytes + 6 bytes).  See ``AGENT.md`` for the full
 derivation and the uncertainty notes.
 
-This module is intentionally dependency-free so the CLI, the Tk GUI and the
-browser implementation can share the exact same byte layout.
+This module is intentionally dependency-free so the CLI, the GPUI desktop app
+and the browser implementation can share the exact same byte layout.
 """
 
 from __future__ import annotations

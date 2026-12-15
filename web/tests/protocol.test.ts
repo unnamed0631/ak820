@@ -3,11 +3,15 @@ import layout from "../layout.json";
 import {
   EFFECTS,
   LEGACY,
+  MODES,
   V2,
   buildV2,
   clamp255,
+  directionLabelsForMode,
   effectLeds,
+  firmwareEffectLeds,
   hsvToRgb,
+  supportsVariant,
   legacyFrameReports,
   parseHex,
   scaleChannel,
@@ -162,5 +166,85 @@ describe("software effects", () => {
       ),
     ).toBe(true);
     expect(EFFECTS).toContain("rainbow");
+    expect(EFFECTS).toContain("screen");
+  });
+});
+
+describe("firmware effect simulation", () => {
+  const keys = layout.keys;
+  const base: RGB[] = Array.from({ length: layout.led_count }, (): RGB => [255, 255, 255]);
+
+  test("direction and variant capabilities match the protocol", () => {
+    expect(directionLabelsForMode("serpentine")).toEqual(["Clockwise", "Anticlockwise"]);
+    expect(directionLabelsForMode("roll")).toEqual(["Down to up", "Up to down"]);
+    expect(directionLabelsForMode("speed")).toEqual(["Outside in", "Inside out"]);
+    expect(directionLabelsForMode("normal")).toBeNull();
+    expect(supportsVariant("surmount")).toBe(true);
+    expect(supportsVariant("normal")).toBe(false);
+  });
+
+  test("normal and custom modes match the base colours", () => {
+    const normal = firmwareEffectLeds(
+      "normal",
+      1.2,
+      keys,
+      layout.led_count,
+      [255, 80, 20],
+      4,
+      2,
+      0,
+      0,
+      false,
+      base,
+    );
+    for (const key of keys) expect(normal[key.led]).toEqual([255, 80, 20]);
+    const custom = firmwareEffectLeds(
+      "custom",
+      1.2,
+      keys,
+      layout.led_count,
+      [255, 80, 20],
+      4,
+      2,
+      0,
+      0,
+      false,
+      base,
+    );
+    for (const key of keys) expect(custom[key.led]).toEqual([255, 255, 255]);
+    const dim = firmwareEffectLeds(
+      "normal",
+      0,
+      keys,
+      layout.led_count,
+      [255, 80, 20],
+      0,
+      2,
+      0,
+      0,
+      false,
+      base,
+    );
+    expect(dim.every((pixel) => pixel.every((channel) => channel === 0))).toBe(true);
+  });
+
+  test("every firmware mode produces a non-empty frame", () => {
+    for (const mode of Object.keys(MODES)) {
+      const frame = firmwareEffectLeds(
+        mode,
+        1.2,
+        keys,
+        layout.led_count,
+        [255, 80, 20],
+        4,
+        2,
+        0,
+        0,
+        false,
+        base,
+      );
+      expect(frame.length).toBe(layout.led_count);
+      expect(frame.some((pixel) => pixel.some((channel) => channel > 0))).toBe(true);
+    }
   });
 });

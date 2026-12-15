@@ -34,10 +34,8 @@ user-supplied `AJAZZ AK820 Keyboard.exe` installer and documented in
 ## Vendor material
 
 The original installer `AJAZZ AK820 Keyboard.exe` was supplied by the user.
-It and the extracted application/assets remain the copyright of their
-respective owners. They are kept only as analysis input and are not covered by
-this project's MIT license. The keyboard icon in `linux/ak820/ak820.png` was
-extracted from the installer for identification purposes; replace it if you
-redistribute the app under a different branding.
+It remains the copyright of its owner, is kept only as local analysis input,
+and is not covered by this project's MIT license. Vendor application assets are
+not redistributed in the source tree or release binaries.
 
 AJAZZ, AK820 and EVision are trademarks of their respective owners.

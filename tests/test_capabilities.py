@@ -1,4 +1,4 @@
-"""Firmware-effect capability metadata and live-stream limits."""
+"""Firmware-effect capability metadata and CLI live-stream limits."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "linux"))
 
 from ak820 import __main__ as cli
-from ak820 import evision, gui
+from ak820 import evision
 
 
 class ModeCapabilityTest(unittest.TestCase):
@@ -57,30 +57,21 @@ class ModeCapabilityTest(unittest.TestCase):
         self.assertEqual(evision.direction_value("normal", "anything"), 0)
 
 
-class FpsLimitTest(unittest.TestCase):
-    def test_clamp(self):
-        self.assertEqual(gui.clamp_fps(-4), 1)
-        self.assertEqual(gui.clamp_fps(0), 1)
-        self.assertEqual(gui.clamp_fps(1), 1)
-        self.assertEqual(gui.clamp_fps(30), 30)
-        self.assertEqual(gui.clamp_fps(99), 30)
-        self.assertEqual(gui.clamp_fps("12"), 12)
-        self.assertEqual(gui.clamp_fps("bad"), 15)
-
-    def test_screen_interval_range(self):
-        self.assertAlmostEqual(gui.clamp_screen_interval(0), 0.1)
-        self.assertAlmostEqual(gui.clamp_screen_interval(0.1), 0.1)
-        self.assertAlmostEqual(gui.clamp_screen_interval(0.35), 0.35)
-        self.assertAlmostEqual(gui.clamp_screen_interval(1.0), 1.0)
-        self.assertAlmostEqual(gui.clamp_screen_interval(9), 9.0)
-        self.assertAlmostEqual(gui.clamp_screen_interval(99), 10.0)
-        self.assertAlmostEqual(gui.clamp_screen_interval("bad"), 1.0)
+class CliLimitTest(unittest.TestCase):
+    def test_fps_limit(self):
+        self.assertEqual(cli.parse_fps("1"), 1)
+        self.assertEqual(cli.parse_fps("15"), 15)
+        self.assertEqual(cli.parse_fps("30"), 30)
+        for value in ("0", "31", "bad"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.parse_fps(value)
 
     def test_cli_screen_interval_range(self):
         self.assertEqual(cli.parse_screen_interval("10"), 10.0)
         self.assertEqual(cli.parse_screen_interval("0.1"), 0.1)
-        with self.assertRaises(argparse.ArgumentTypeError):
-            cli.parse_screen_interval("10.1")
+        for value in ("0.09", "10.1", "bad"):
+            with self.assertRaises(argparse.ArgumentTypeError):
+                cli.parse_screen_interval(value)
 
 
 if __name__ == "__main__":

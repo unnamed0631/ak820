@@ -3,53 +3,61 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <link rel="icon" href="data:," />
     <title>AJAZZ AK820 Software</title>
   </head>
   <body>
-    <div class="mx-auto max-w-[1520px] p-[22px]">
-      <header class="mb-[18px] flex items-center justify-between gap-[18px]">
-        <div class="flex items-center gap-3">
-          <span id="status" class="status">disconnected</span>
-          <button id="connect" class="btn btn-primary">Connect keyboard</button>
+    <div class="app-shell">
+      <header class="app-header">
+        <h1>AJAZZ AK820</h1>
+        <div class="header-actions">
+          <span id="status" class="status" role="status">disconnected</span>
+          <button id="connect" class="btn btn-primary" type="button">Connect keyboard</button>
         </div>
       </header>
 
-      <main
-        class="grid grid-cols-1 items-start gap-[18px] min-[1101px]:grid-cols-[minmax(0,1fr)_360px]"
-      >
-        <section class="panel keyboard-panel">
-          <div class="mb-2 flex items-start justify-between gap-3">
-            <div>
-              <h2>Live preview</h2>
-              <p id="backend-label" class="text-xs text-ink-muted">waiting for a device</p>
+      <main class="layout">
+        <div class="left-column">
+          <section class="panel keyboard-panel" aria-labelledby="preview-title">
+            <div class="panel-head">
+              <div>
+                <h2 id="preview-title">Live preview</h2>
+                <p id="backend-label" class="meta">waiting for a device</p>
+              </div>
+              <p id="selection-readout" class="readout" aria-live="polite">No key selected</p>
             </div>
-            <div class="flex flex-wrap justify-end gap-1.5">
-              <span class="chip">click / drag to paint</span>
-              <span class="chip">right-click erases</span>
+            <div id="stage" class="stage">
+              <div
+                id="keyboard"
+                class="keyboard"
+                role="group"
+                aria-label="AK820 keyboard layout"
+                aria-describedby="keyboard-hint"
+              ></div>
             </div>
-          </div>
-          <div id="stage" class="stage">
-            <div id="keyboard" class="keyboard" aria-label="AK820 keyboard layout"></div>
-          </div>
-          <p class="hint">
-            Chrome, Edge or another Chromium browser is required for WebHID. Run
-            <code>bun install &amp;&amp; bun run dev</code> and open the localhost URL it prints.
-            For static hosting, run <code>bun run build</code> and upload <code>dist/</code> —
-            WebHID requires <code>http://localhost</code> or HTTPS and is disabled on
-            <code>file://</code>.
-          </p>
-        </section>
+            <p id="keyboard-hint" class="hint">
+              Click or drag to paint. Shift- or Ctrl-click adds keys to the selection; right-click
+              erases a key.
+            </p>
+          </section>
 
-        <aside class="min-w-0">
-          <section class="panel">
-            <h2>Device</h2>
-            <div id="device-info" class="device-info text-ink-muted">No device connected.</div>
+          <section class="panel log-panel" aria-labelledby="log-title">
+            <h2 id="log-title">Log</h2>
+            <pre id="log" role="log" aria-live="polite" aria-label="Activity log"></pre>
+          </section>
+        </div>
+
+        <aside class="sidebar" aria-label="Keyboard controls">
+          <section class="section" aria-labelledby="device-title">
+            <h2 id="device-title">Device</h2>
+            <div id="device-info" class="meta">No device connected.</div>
             <div class="row">
-              <button id="refresh" class="btn">Refresh</button>
-              <button id="disconnect" class="btn" disabled>Disconnect</button>
+              <button id="refresh" class="btn" type="button">Refresh</button>
+              <button id="disconnect" class="btn" type="button" disabled>Disconnect</button>
             </div>
-            <div id="legacy-mode-row" class="row" hidden>
-              <span class="text-ink-muted">Legacy report</span>
+            <div id="legacy-mode-row" class="field-row" hidden>
+              <label for="legacy-mode" class="field-label">Legacy report</label>
               <select id="legacy-mode" class="flex-1">
                 <option value="auto">auto-detect</option>
                 <option value="idff">ID 0xFF + 16 bytes</option>
@@ -71,9 +79,20 @@ sudo udevadm trigger</pre>
                 Vendor <code>0xFF1C</code> / Usage <code>0x92</code>. A Flatpak or Snap browser may
                 need extra device access.
               </p>
-              <p class="flex flex-wrap gap-2">
+              <p class="link-row">
                 <a class="rule-link" href="60-ak820.rules" download>Download 60-ak820.rules</a>
                 <a class="rule-link" href="#" id="show-all">Show all HID interfaces</a>
+              </p>
+            </details>
+            <details class="details">
+              <summary>Browser setup (WebHID)</summary>
+              <p class="small">
+                Requires Chrome, Edge, Opera or another Chromium browser over
+                <code>http://localhost</code> or HTTPS. WebHID is disabled on <code>file://</code>.
+              </p>
+              <p class="small">
+                Run <code>bun install &amp;&amp; bun run dev</code> for local development, or
+                <code>bun run build</code> and serve <code>dist/</code> over HTTPS.
               </p>
             </details>
             <details class="details">
@@ -82,99 +101,121 @@ sudo udevadm trigger</pre>
             </details>
           </section>
 
-          <section class="panel">
-            <h2>Colour</h2>
+          <section class="section" aria-labelledby="colour-title">
+            <h2 id="colour-title">Colour</h2>
+            <label for="hex" class="field-label">Hex colour</label>
             <div class="row">
-              <input id="colour" type="color" value="#ffffff" />
+              <input
+                id="colour"
+                type="color"
+                value="#ffffff"
+                aria-label="Colour picker"
+                autocomplete="off"
+              />
               <input
                 id="hex"
-                class="min-w-0 flex-1"
+                class="min-w-0 flex-1 font-mono"
                 type="text"
                 value="#ffffff"
                 spellcheck="false"
+                autocomplete="off"
+                autocapitalize="none"
+                aria-describedby="hex-error"
               />
-              <button id="apply-colour" class="btn btn-primary">Paint</button>
+              <button id="apply-colour" class="btn btn-strong" type="button">Paint</button>
             </div>
-            <div id="palette" class="palette"></div>
+            <p id="hex-error" class="field-error" hidden>
+              Use a 6-digit hex colour such as <code>#ff2d55</code>.
+            </p>
+            <div id="palette" class="palette" role="group" aria-label="Colour palette"></div>
             <label class="check"><input id="all-keys" type="checkbox" /> apply to all keys</label>
-            <div class="row">
-              <span class="text-ink-muted">Brightness</span>
+            <div class="field-row">
+              <label for="brightness" class="field-label">Brightness</label>
               <input id="brightness" type="range" min="0" max="100" value="60" />
-              <span id="brightness-value" class="value">60%</span>
+              <span id="brightness-value" class="value"></span>
             </div>
           </section>
 
-          <section class="panel">
-            <h2>Software effect</h2>
+          <section class="section" aria-labelledby="actions-title">
+            <h2 id="actions-title">Actions</h2>
+            <button id="send-once" class="btn btn-strong btn-wide" type="button">
+              Send one frame
+            </button>
+            <button id="store" class="btn btn-wide" type="button">
+              Store per-key colours (V2)
+            </button>
+            <button id="stream" class="btn btn-wide" type="button">Start live streaming</button>
+            <div class="row">
+              <button id="blackout" class="btn" type="button">Blackout</button>
+              <button id="save" class="btn" type="button">Save profile</button>
+              <button id="load" class="btn" type="button">Load profile</button>
+            </div>
+            <input id="file" type="file" accept="application/json" hidden />
+          </section>
+
+          <section class="section" aria-labelledby="effect-title">
+            <h2 id="effect-title">Software effect</h2>
+            <label for="effect" class="field-label">Effect</label>
             <select id="effect" class="w-full">
               <option value="static">Static (painted colours)</option>
               <option value="rainbow">Rainbow</option>
               <option value="wave">Wave</option>
               <option value="breathe">Breathe</option>
               <option value="scan">Scan</option>
+              <option value="screen">Screen (average display colour)</option>
               <option value="off">Off</option>
             </select>
-            <div class="row">
-              <span class="text-ink-muted">Speed</span>
-              <input id="speed" type="range" min="0.2" max="4" step="0.1" value="1" />
-              <span id="speed-value" class="value">1.0×</span>
+            <div id="screen-interval-row" class="field-row" hidden>
+              <label for="screen-interval" class="field-label">Capture every</label>
+              <input id="screen-interval" type="number" min="0.1" max="10" step="0.1" value="1" />
+              <span class="meta">s</span>
             </div>
-            <div class="row">
-              <span class="text-ink-muted">FPS</span>
+            <div class="field-row">
+              <label for="speed" class="field-label">Speed</label>
+              <input id="speed" type="range" min="0.2" max="4" step="0.1" value="1" />
+              <span id="speed-value" class="value"></span>
+            </div>
+            <div class="field-row">
+              <label for="fps" class="field-label">FPS</label>
               <input id="fps" type="number" min="1" max="30" value="15" />
+              <span class="meta">1–30</span>
             </div>
           </section>
 
-          <section class="panel is-disabled" id="firmware-panel">
-            <h2>Firmware effect <span class="tag">V2</span></h2>
-            <p class="mb-2 text-xs text-ink-muted">
+          <section class="section is-disabled" id="firmware-panel" aria-labelledby="firmware-title">
+            <h2 id="firmware-title">Firmware effect <span class="tag">V2</span></h2>
+            <p id="firmware-hint" class="meta">
               Stored on the keyboard and keeps running after the browser closes.
             </p>
+            <label for="hw-mode" class="field-label">Mode</label>
             <select id="hw-mode" class="w-full"></select>
-            <div class="mt-2 grid grid-cols-3 gap-2">
-              <label class="flex flex-col gap-1 text-[11px] text-ink-muted">
-                Bright
-                <input id="hw-brightness" class="w-full" type="number" min="0" max="4" value="3" />
+            <div class="triple-grid">
+              <label class="stack-label" for="hw-brightness">
+                Brightness
+                <input id="hw-brightness" type="number" min="0" max="4" value="3" />
               </label>
-              <label class="flex flex-col gap-1 text-[11px] text-ink-muted">
+              <label class="stack-label" for="hw-speed">
                 Speed
-                <input id="hw-speed" class="w-full" type="number" min="0" max="4" value="2" />
+                <input id="hw-speed" type="number" min="0" max="4" value="2" />
               </label>
-              <label class="flex flex-col gap-1 text-[11px] text-ink-muted">
+              <label class="stack-label" for="hw-variant">
                 Variant
-                <input id="hw-variant" class="w-full" type="number" min="0" max="3" value="0" />
+                <input id="hw-variant" type="number" min="0" max="3" value="0" />
               </label>
             </div>
             <div class="row">
-              <label class="check mt-0"
+              <label class="check check-inline"
                 ><input id="hw-random" type="checkbox" /> random colour</label
               >
+              <label for="hw-direction" class="visually-hidden">Direction</label>
               <select id="hw-direction" class="small-select">
                 <option value="0">left → right</option>
                 <option value="1">right → left</option>
               </select>
             </div>
-            <button id="apply-firmware" class="btn btn-primary btn-wide">
+            <button id="apply-firmware" class="btn btn-strong btn-wide" type="button">
               Apply firmware effect
             </button>
-          </section>
-
-          <section class="panel">
-            <h2>Actions</h2>
-            <button id="send-once" class="btn btn-primary btn-wide">Send one frame</button>
-            <button id="store" class="btn btn-wide">Store per-key colours (V2)</button>
-            <button id="stream" class="btn btn-wide">Start live streaming</button>
-            <div class="row">
-              <button id="blackout" class="btn">Blackout</button>
-              <button id="save" class="btn">Save profile</button>
-              <button id="load" class="btn">Load profile</button>
-            </div>
-            <input id="file" type="file" accept="application/json" hidden />
-          </section>
-
-          <section class="panel log-panel">
-            <h2>Log</h2>
-            <pre id="log"></pre>
           </section>
         </aside>
       </main>

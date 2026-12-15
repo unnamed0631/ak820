@@ -1,0 +1,3 @@
+[build]
+# Nightly parallel frontend; 12 cores available, leave headroom for linker/UI.
+rustflags = ["-Z", "threads=8"]

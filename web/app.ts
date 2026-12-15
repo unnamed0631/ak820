@@ -7,9 +7,12 @@ import {
   V2,
   buildV2,
   clamp255,
+  directionLabelsForMode,
   effectLeds,
+  firmwareEffectLeds,
   legacyFrameReports,
   parseHex,
+  supportsVariant,
   toHex,
   v2SlotFrame,
 } from "./protocol";
@@ -61,6 +64,16 @@ interface AppState {
   v2Chain: Promise<unknown>;
   v2Pending: PendingResponse | null;
   painting: boolean;
+  previewSource: "software" | "firmware";
+  firmwareEnabled: boolean;
+  screenDisplay: RGB;
+  screenFrom: RGB;
+  screenTarget: RGB;
+  screenFadeStart: number;
+  screenLastCapture: number;
+  screenStream: MediaStream | null;
+  screenVideo: HTMLVideoElement | null;
+  screenCanvas: HTMLCanvasElement | null;
 }
 
 interface Profile {
@@ -78,6 +91,7 @@ const ui = {
   status: byId<HTMLSpanElement>("status"),
   connect: byId<HTMLButtonElement>("connect"),
   backendLabel: byId<HTMLParagraphElement>("backend-label"),
+  selectionReadout: byId<HTMLParagraphElement>("selection-readout"),
   keyboard: byId<HTMLDivElement>("keyboard"),
   deviceInfo: byId<HTMLDivElement>("device-info"),
   refresh: byId<HTMLButtonElement>("refresh"),
@@ -89,16 +103,20 @@ const ui = {
   deviceDetails: byId<HTMLPreElement>("device-details"),
   colour: byId<HTMLInputElement>("colour"),
   hex: byId<HTMLInputElement>("hex"),
+  hexError: byId<HTMLParagraphElement>("hex-error"),
   applyColour: byId<HTMLButtonElement>("apply-colour"),
   palette: byId<HTMLDivElement>("palette"),
   allKeys: byId<HTMLInputElement>("all-keys"),
   brightness: byId<HTMLInputElement>("brightness"),
   brightnessValue: byId<HTMLSpanElement>("brightness-value"),
   effect: byId<HTMLSelectElement>("effect"),
+  screenIntervalRow: byId<HTMLDivElement>("screen-interval-row"),
+  screenInterval: byId<HTMLInputElement>("screen-interval"),
   speed: byId<HTMLInputElement>("speed"),
   speedValue: byId<HTMLSpanElement>("speed-value"),
   fps: byId<HTMLInputElement>("fps"),
   firmwarePanel: byId<HTMLElement>("firmware-panel"),
+  firmwareHint: byId<HTMLParagraphElement>("firmware-hint"),
   hwMode: byId<HTMLSelectElement>("hw-mode"),
   hwBrightness: byId<HTMLInputElement>("hw-brightness"),
   hwSpeed: byId<HTMLInputElement>("hw-speed"),
@@ -134,6 +152,16 @@ const state: AppState = {
   v2Chain: Promise.resolve(),
   v2Pending: null,
   painting: false,
+  previewSource: "software",
+  firmwareEnabled: false,
+  screenDisplay: [0, 0, 0],
+  screenFrom: [0, 0, 0],
+  screenTarget: [0, 0, 0],
+  screenFadeStart: 0,
+  screenLastCapture: -Infinity,
+  screenStream: null,
+  screenVideo: null,
+  screenCanvas: null,
 };
 
 // ------------------------------------------------------------------ helpers
@@ -155,6 +183,48 @@ function setStatus(text: string, kind: "" | "connected" | "error" = ""): void {
   ui.status.textContent = text;
   ui.status.classList.toggle("connected", kind === "connected");
   ui.status.classList.toggle("error", kind === "error");
+}
+
+function updateFirmwareHint(): void {
+  ui.firmwareHint.textContent =
+    state.previewSource === "firmware"
+      ? "Showing this effect on the preview. Apply to store it on the keyboard."
+      : "Stored on the keyboard and keeps running after the browser closes.";
+}
+
+function markFirmwarePreview(): void {
+  state.previewSource = "firmware";
+  updateFirmwareHint();
+}
+
+function markSoftwarePreview(): void {
+  state.previewSource = "software";
+  updateFirmwareHint();
+}
+
+function updateHwModeCaps(): void {
+  const mode = ui.hwMode.value;
+  const labels = directionLabelsForMode(mode);
+  const pair = labels ?? (["left → right", "right → left"] as const);
+  if (ui.hwDirection.options[0]) ui.hwDirection.options[0].textContent = pair[0];
+  if (ui.hwDirection.options[1]) ui.hwDirection.options[1].textContent = pair[1];
+  ui.hwDirection.disabled = !state.firmwareEnabled || labels === null;
+  ui.hwVariant.disabled = !state.firmwareEnabled || !supportsVariant(mode);
+}
+
+function setFirmwareEnabled(enabled: boolean): void {
+  state.firmwareEnabled = enabled;
+  ui.firmwarePanel.classList.toggle("is-disabled", !enabled);
+  ui.firmwarePanel.inert = !enabled;
+  for (const control of ui.firmwarePanel.querySelectorAll<
+    HTMLInputElement | HTMLSelectElement | HTMLButtonElement
+  >("input, select, button")) {
+    control.disabled = !enabled;
+  }
+  ui.store.disabled = !enabled;
+  updateHwModeCaps();
+  if (!enabled) markSoftwarePreview();
+  updateFirmwareHint();
 }
 
 function luminance(rgb: RGB): number {
@@ -199,6 +269,7 @@ function renderKeyboard(): void {
     const element = document.createElement("button");
     element.className = "key";
     element.type = "button";
+    element.setAttribute("aria-pressed", "false");
     element.dataset.led = String(key.led);
     element.title = `${key.label} · LED ${key.led} · slot ${key.slot}`;
     element.style.left = `${(key.x / width) * 100}%`;
@@ -259,6 +330,7 @@ function renderPalette(): void {
     swatch.className = "swatch";
     swatch.style.background = colour;
     swatch.title = colour;
+    swatch.setAttribute("aria-label", `Use colour ${colour}`);
     swatch.type = "button";
     swatch.addEventListener("click", () => setColour(parseHex(colour)));
     ui.palette.appendChild(swatch);
@@ -293,14 +365,35 @@ function toggleSelected(led: number): void {
 
 function refreshSelection(): void {
   for (const element of ui.keyboard.querySelectorAll<HTMLElement>(".key")) {
-    element.classList.toggle("selected", state.selected.has(Number(element.dataset.led)));
+    const selected = state.selected.has(Number(element.dataset.led));
+    element.classList.toggle("selected", selected);
+    element.setAttribute("aria-pressed", String(selected));
   }
+  if (state.selected.size === 1) {
+    const [led] = state.selected;
+    const key = state.keys.find((candidate) => candidate.led === led);
+    ui.selectionReadout.textContent = key
+      ? `${key.label || key.name} / LED ${key.led} / slot ${key.slot}`
+      : `LED ${led}`;
+  } else if (state.selected.size > 1) {
+    ui.selectionReadout.textContent = `${state.selected.size} keys selected`;
+  } else {
+    ui.selectionReadout.textContent = "No key selected";
+  }
+}
+
+function setHexError(message: string | null): void {
+  ui.hexError.hidden = message === null;
+  ui.hexError.textContent = message ?? "";
+  if (message) ui.hex.setAttribute("aria-invalid", "true");
+  else ui.hex.removeAttribute("aria-invalid");
 }
 
 function setColour(rgb: RGB): void {
   state.colour = rgb;
   ui.colour.value = toHex(rgb);
   ui.hex.value = toHex(rgb);
+  setHexError(null);
 }
 
 function paintLed(led: number): void {
@@ -328,16 +421,148 @@ function applyColour(): void {
   log(`painted ${targets.length} key(s) ${toHex(state.colour)}`);
 }
 
+function blendRgb(from: RGB, to: RGB, alpha: number): RGB {
+  const mix = (a: number, b: number) => clamp255(a + (b - a) * alpha);
+  return [mix(from[0], to[0]), mix(from[1], to[1]), mix(from[2], to[2])];
+}
+
+function updateScreenAverage(now: number): void {
+  const video = state.screenVideo;
+  const canvas = state.screenCanvas;
+  const interval = Math.max(0.1, Math.min(10, Number(ui.screenInterval.value) || 1));
+  if (video && canvas && video.readyState >= 2 && now - state.screenLastCapture >= interval) {
+    state.screenLastCapture = now;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (context) {
+      context.drawImage(video, 0, 0, 16, 9);
+      const data = context.getImageData(0, 0, 16, 9).data;
+      let red = 0;
+      let green = 0;
+      let blue = 0;
+      let count = 0;
+      for (let index = 0; index < data.length; index += 4) {
+        red += data[index];
+        green += data[index + 1];
+        blue += data[index + 2];
+        count++;
+      }
+      if (count > 0) {
+        const target: RGB = [
+          Math.round(red / count),
+          Math.round(green / count),
+          Math.round(blue / count),
+        ];
+        if (target.some((channel, index) => channel !== state.screenTarget[index])) {
+          state.screenFrom = [...state.screenDisplay];
+          state.screenTarget = target;
+          state.screenFadeStart = now;
+        }
+      }
+    }
+  }
+  const fade = Math.max(0.3, Math.min(1, interval));
+  const alpha = Math.max(0, Math.min(1, (now - state.screenFadeStart) / fade));
+  if (alpha >= 1) {
+    state.screenDisplay = [...state.screenTarget];
+    state.screenFrom = [...state.screenTarget];
+  } else {
+    state.screenDisplay = blendRgb(state.screenFrom, state.screenTarget, alpha);
+  }
+}
+
+async function startScreenCapture(): Promise<void> {
+  if (state.screenStream) return;
+  if (!navigator.mediaDevices?.getDisplayMedia) {
+    log("screen capture is not supported in this browser");
+    ui.effect.value = "static";
+    syncEffectControls();
+    return;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 5 }, width: { ideal: 320 }, height: { ideal: 180 } },
+      audio: false,
+    });
+    if (ui.effect.value !== "screen") {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    const video = document.createElement("video");
+    video.srcObject = stream;
+    video.muted = true;
+    video.playsInline = true;
+    await video.play();
+    state.screenStream = stream;
+    state.screenVideo = video;
+    state.screenCanvas ??= document.createElement("canvas");
+    state.screenCanvas.width = 16;
+    state.screenCanvas.height = 9;
+    state.screenLastCapture = -Infinity;
+    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      stopScreenCapture();
+      if (ui.effect.value === "screen") {
+        ui.effect.value = "static";
+        syncEffectControls();
+        log("screen capture stopped");
+      }
+    });
+    log("screen capture started");
+  } catch (error) {
+    log(`screen capture failed: ${errorMessage(error)}`);
+    if (ui.effect.value === "screen") {
+      ui.effect.value = "static";
+      syncEffectControls();
+    }
+  }
+}
+
+function stopScreenCapture(): void {
+  state.screenStream?.getTracks().forEach((track) => track.stop());
+  state.screenStream = null;
+  if (state.screenVideo) {
+    state.screenVideo.srcObject = null;
+    state.screenVideo = null;
+  }
+}
+
+function syncEffectControls(): void {
+  const screen = ui.effect.value === "screen";
+  ui.screenIntervalRow.hidden = !screen;
+  if (screen) void startScreenCapture();
+  else stopScreenCapture();
+}
+
 function previewLoop(): void {
   try {
-    const leds = effectLeds(
-      ui.effect.value,
-      performance.now() / 1000,
-      baseArray(),
-      state.ledCount,
-      state.keys,
-      Number(ui.speed.value),
-    );
+    const now = performance.now() / 1000;
+    let leds: RGB[];
+    if (state.previewSource === "firmware") {
+      leds = firmwareEffectLeds(
+        ui.hwMode.value,
+        now,
+        state.keys,
+        state.ledCount,
+        state.colour,
+        Number(ui.hwBrightness.value),
+        Number(ui.hwSpeed.value),
+        Number(ui.hwDirection.value),
+        Number(ui.hwVariant.value),
+        ui.hwRandom.checked,
+        baseArray(),
+      );
+    } else if (ui.effect.value === "screen") {
+      updateScreenAverage(now);
+      leds = Array.from({ length: state.ledCount }, (): RGB => [...state.screenDisplay]);
+    } else {
+      leds = effectLeds(
+        ui.effect.value,
+        now,
+        baseArray(),
+        state.ledCount,
+        state.keys,
+        Number(ui.speed.value),
+      );
+    }
     for (let index = 0; index < leds.length; index++) updateKeyColour(index, leds[index]);
   } finally {
     requestAnimationFrame(previewLoop);
@@ -384,6 +609,7 @@ async function connect(showAll = false): Promise<void> {
     state.device = device;
     device.addEventListener("inputreport", onInputReport);
     identifyDevice(device);
+    ui.connect.hidden = true;
     ui.connect.disabled = true;
     ui.disconnect.disabled = false;
     setStatus("connected", "connected");
@@ -441,10 +667,8 @@ function identifyDevice(device: HIDDevice): void {
     state.collection = collection ?? null;
     state.legacyMode = null;
     ui.legacyModeRow.hidden = true;
-    ui.backendLabel.textContent =
-      "EVision V2 · 64-byte vendor reports · firmware effects available";
-    ui.firmwarePanel.classList.remove("is-disabled");
-    ui.store.disabled = false;
+    ui.backendLabel.textContent = "EVision V2, 64-byte vendor reports. Firmware effects available.";
+    setFirmwareEnabled(true);
     log(`V2 interface: usage 0x${V2.usagePage.toString(16)}/0x${V2.usage.toString(16)}`);
     populateFirmwareModes();
   } else if (device.vendorId === LEGACY.vid && device.productId === LEGACY.pid) {
@@ -467,8 +691,7 @@ function identifyDevice(device: HIDDevice): void {
     ui.legacyModeRow.hidden = false;
     ui.legacyMode.value = "auto";
     ui.backendLabel.textContent = `legacy 17-byte reports · ${state.legacyMode === "idff" ? "report ID 0xFF" : "report ID 0"}`;
-    ui.firmwarePanel.classList.add("is-disabled");
-    ui.store.disabled = true;
+    setFirmwareEnabled(false);
     log(`legacy interface selected (${state.legacyMode}); 108 reports/frame`);
   } else {
     setStatus("unsupported device", "error");
@@ -495,10 +718,10 @@ async function disconnect(): Promise<void> {
   state.kind = null;
   state.collection = null;
   state.v2Pending = null;
+  ui.connect.hidden = false;
   ui.connect.disabled = false;
   ui.disconnect.disabled = true;
-  ui.firmwarePanel.classList.add("is-disabled");
-  ui.store.disabled = true;
+  setFirmwareEnabled(false);
   ui.legacyModeRow.hidden = true;
   setStatus("disconnected");
   ui.deviceInfo.textContent = "No device connected.";
@@ -694,6 +917,9 @@ async function sendLegacyReport(report: Bytes): Promise<void> {
 
 // --------------------------------------------------------------------- frames
 function currentLeds(): RGB[] {
+  if (ui.effect.value === "screen") {
+    return Array.from({ length: state.ledCount }, (): RGB => [...state.screenDisplay]);
+  }
   return effectLeds(
     ui.effect.value,
     performance.now() / 1000,
@@ -818,6 +1044,7 @@ function populateFirmwareModes(): void {
     ui.hwMode.appendChild(option);
   }
   ui.hwMode.value = "normal";
+  updateHwModeCaps();
 }
 
 async function applyFirmware(): Promise<void> {
@@ -829,6 +1056,7 @@ async function applyFirmware(): Promise<void> {
     alert("Firmware effects are only available on the V2 revision.");
     return;
   }
+  markFirmwarePreview();
   try {
     const info = await v2SetEffect({
       mode: ui.hwMode.value,
@@ -902,11 +1130,21 @@ function wireUi(): void {
     else log("connect the keyboard to inspect its collections");
   });
   ui.colour.addEventListener("input", () => setColour(parseHex(ui.colour.value)));
+  ui.hex.addEventListener("input", () => {
+    if (ui.hexError.hidden) return;
+    try {
+      parseHex(ui.hex.value);
+      setHexError(null);
+    } catch {
+      // Keep the message visible until the value parses.
+    }
+  });
   ui.hex.addEventListener("change", () => {
     try {
       setColour(parseHex(ui.hex.value));
     } catch {
-      alert("Use a hex colour such as #ff2d55");
+      setHexError("Use a 6-digit hex colour such as #ff2d55.");
+      ui.hex.focus();
     }
   });
   ui.applyColour.addEventListener("click", applyColour);
@@ -916,6 +1154,26 @@ function wireUi(): void {
   ui.speed.addEventListener("input", () => {
     ui.speedValue.textContent = `${Number(ui.speed.value).toFixed(1)}×`;
   });
+  ui.brightnessValue.textContent = `${ui.brightness.value}%`;
+  ui.speedValue.textContent = `${Number(ui.speed.value).toFixed(1)}×`;
+  ui.effect.addEventListener("change", () => {
+    markSoftwarePreview();
+    syncEffectControls();
+  });
+  ui.screenInterval.addEventListener("change", () => {
+    const value = Math.max(0.1, Math.min(10, Number(ui.screenInterval.value) || 1));
+    ui.screenInterval.value = String(value);
+    state.screenLastCapture = -Infinity;
+  });
+  ui.hwMode.addEventListener("change", () => {
+    updateHwModeCaps();
+    markFirmwarePreview();
+  });
+  for (const control of [ui.hwBrightness, ui.hwSpeed, ui.hwVariant]) {
+    control.addEventListener("input", markFirmwarePreview);
+  }
+  ui.hwRandom.addEventListener("change", markFirmwarePreview);
+  ui.hwDirection.addEventListener("change", markFirmwarePreview);
   ui.sendOnce.addEventListener("click", () => void sendOnce());
   ui.stream.addEventListener("click", () => {
     if (state.streaming) void stopStream();
@@ -931,8 +1189,11 @@ function wireUi(): void {
     if (file) loadProfileFile(file);
     ui.file.value = "";
   });
-  ui.firmwarePanel.classList.add("is-disabled");
+  setFirmwareEnabled(false);
+  ui.screenIntervalRow.hidden = ui.effect.value !== "screen";
+  updateFirmwareHint();
   setColour([255, 255, 255]);
+  refreshSelection();
 }
 
 function main(): void {

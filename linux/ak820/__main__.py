@@ -1,4 +1,4 @@
-"""Command line and GUI entry point for the AK820 Linux tool.
+"""Command-line entry point for the AK820 Linux tool.
 
 Supports both protocols found in this repository:
 
@@ -351,7 +351,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--selftest", action="store_true", help=argparse.SUPPRESS)
     sub = p.add_subparsers(dest="command")
 
-    sub.add_parser("gui", help="open the Tk desktop UI (default)")
     sub.add_parser("list", help="list hidraw devices and their output reports")
     sub.add_parser(
         "selftest", help="validate layout and both report builders without hardware"
@@ -425,7 +424,10 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.selftest:
         return cmd_selftest()
-    command = args.command or "gui"
+    command = args.command
+    if command is None:
+        p.print_help()
+        return 0
     if command == "list":
         return cmd_list()
     if command == "selftest":
@@ -440,12 +442,7 @@ def main(argv: list[str] | None = None) -> int:
         except (PermissionError, OSError, RuntimeError, evision.ProtocolError) as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 1
-    try:
-        from .gui import run
-    except ImportError as exc:
-        print(f"Tk GUI unavailable: {exc}", file=sys.stderr)
-        return 1
-    run()
+    p.print_help()
     return 0
 
 

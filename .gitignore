@@ -20,3 +20,9 @@ work/
 
 # Python tool caches
 .ruff_cache/
+
+# Rust / GPUI
+target/
+
+# Local notes (not committed)
+AGENT.md

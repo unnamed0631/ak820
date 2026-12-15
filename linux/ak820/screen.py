@@ -1,11 +1,10 @@
 """Capture the desktop and turn it into per-key colours.
 
 KDE Plasma exposes ``org.kde.KWin.ScreenShot2`` over D-Bus and returns raw
-RGBA pixels in about 10 ms.  The GUI captures in a background sampler thread
-at the selected interval and keeps only a 96x54 thumbnail for colour sampling,
-so the Tk thread stays responsive.  The same API is available through
-``gdbus`` when PyGObject is not bundled.  On other desktops we fall back to
-the usual command-line screenshot tools.
+RGBA pixels in about 10 ms.  The CLI captures in a background sampler thread
+at the selected interval and keeps only a 96x54 thumbnail for colour sampling.
+The same API is available through ``gdbus`` when PyGObject is not installed.
+On other desktops we fall back to the usual command-line screenshot tools.
 """
 
 from __future__ import annotations
