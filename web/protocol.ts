@@ -26,6 +26,8 @@ export interface PositionedKey {
   y: number;
   w: number;
   h: number;
+  slot?: number;
+  label?: string;
 }
 
 export interface FirmwareFields {
@@ -352,6 +354,119 @@ function hueOf(colour: RGB): number {
   return ((hue % 360) + 360) % 360;
 }
 
+const FW_TICK = 0.0006;
+
+const SLOT_ORDER = [
+  114, 96, 88, 80, 72, 64, 56, 48, 40, 32, 24, 16, 8, 0, 1, 2, 3, 4, 5, 13, 21, 29, 37, 45, 53, 61,
+  69, 77, 85, 93, 109, 117, 125, 123, 115, 122, 121, 105, 119, 97, 89, 81, 73, 65, 57, 49, 41, 33,
+  25, 17, 9, 10, 11, 12, 20, 28, 36, 44, 52, 60, 68, 76, 84, 92, 100, 108, 116, 106, 107, 98, 90,
+  82, 74, 66, 58, 50, 42, 34, 26, 18, 19, 27, 35, 43, 51, 59, 67, 75, 83, 91, 99,
+];
+
+const MATRIX_SLOTS = [
+  255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12,
+  13, 16, 17, 18, 19, 20, 21, 24, 25, 26, 27, 28, 255, 32, 33, 34, 35, 36, 255, 40, 41, 42, 43, 44,
+  255, 48, 49, 50, 51, 52, 45, 56, 57, 58, 59, 60, 255, 64, 65, 66, 67, 68, 255, 72, 73, 74, 75, 76,
+  77, 80, 81, 82, 83, 84, 85, 88, 89, 90, 91, 92, 93, 96, 97, 98, 99, 100, 255, 255, 105, 255, 255,
+  108, 109, 114, 105, 106, 107, 255, 117, 255, 255, 255, 255, 116, 125, 255, 121, 122, 115, 123,
+  255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+  255, 255, 255, 255, 255, 255,
+];
+
+const SERP_BRIGHT = [
+  22, 24, 27, 30, 33, 36, 39, 42, 45, 49, 53, 57, 61, 65, 69, 73, 77, 81, 85, 89, 94, 99, 104, 109,
+  114, 119, 124, 129, 134, 140, 146, 152, 158, 164, 170, 176, 182, 188, 194, 200, 206, 213, 220,
+  227, 234, 241, 248, 255, 255, 248, 241, 234, 227, 220, 213, 206, 200, 194, 188, 182, 176, 170,
+  164, 158, 152, 146, 140, 134, 129, 124, 119, 114, 109, 104, 99, 94, 89, 85, 81, 77, 73, 69, 65,
+  61, 57, 53, 49, 45, 42, 39, 36, 33, 30, 27, 24, 22,
+];
+
+const CARTOON_GROUPS = [
+  0, 255, 255, 255, 255, 255, 8, 125, 255, 255, 255, 255, 16, 117, 255, 255, 255, 255, 24, 109, 1,
+  255, 255, 255, 32, 93, 9, 255, 255, 255, 40, 85, 17, 115, 255, 255, 48, 77, 25, 116, 2, 255, 56,
+  255, 33, 255, 10, 255, 64, 255, 41, 108, 18, 99, 49, 92, 26, 122, 57, 84, 34, 106, 65, 76, 42, 91,
+  73, 68, 50, 83, 81, 60, 58, 75, 74, 59, 67, 66, 57, 76, 65, 68, 73, 60, 81, 51, 82, 50, 75, 57,
+  76, 65, 68, 81, 60, 73, 51, 82, 50, 75, 58, 67, 66, 59, 74, 58, 67, 66, 59, 82, 255, 255, 255,
+  255, 255, 255, 255, 255, 255, 255,
+];
+
+const CARTOON_PAIRS = [
+  57, 76, 65, 68, 73, 60, 81, 51, 82, 50, 75, 57, 76, 65, 68, 81, 60, 73, 51, 82, 50, 75, 58, 67,
+  66, 59, 74, 58, 67, 66, 59, 82,
+];
+
+function fwPalette(index: number): [number, number, number] {
+  return hsv01((((index % 192) + 192) % 192) / 192, 1, 1);
+}
+
+function fwPhaseDecay(phase: Uint8Array): void {
+  for (let slot = 0; slot < 128; slot++) {
+    const p = phase[slot];
+    if (p === 0 || p === 255) continue;
+    phase[slot] =
+      p >= 0x80
+        ? p - 6
+        : p >= 0x40
+          ? p - 5
+          : p >= 0x20
+            ? p - 4
+            : p >= 0x10
+              ? p - 3
+              : p >= 0x08
+                ? p - 2
+                : p - 1;
+  }
+}
+
+function fwScanBitmap(wave: Uint8Array[], phase: Uint8Array): void {
+  for (let col = 0; col < 23; col++) {
+    const bits = wave[0][col] | wave[1][col] | wave[2][col] | wave[3][col];
+    for (let row = 0; row < 6; row++) {
+      if ((bits & (1 << row)) !== 0) {
+        const slot = MATRIX_SLOTS[col * 6 + row];
+        if (slot < 128) phase[slot] = 0xfe;
+      }
+    }
+  }
+}
+
+function fwWaveTransform(wave: Uint8Array[]): void {
+  const [a, b, c, d] = wave.map((plane) => plane.slice());
+  for (let i = 0; i < 23; i++) {
+    const aNext = i + 1 < 23 ? a[i + 1] : 0;
+    const dNext = i + 1 < 23 ? d[i + 1] : 0;
+    const bPrev = i > 0 ? b[i - 1] : 0;
+    const cPrev = i > 0 ? c[i - 1] : 0;
+    wave[0][i] = ((a[i] >> 1) | aNext) & 0xff;
+    wave[3][i] = ((d[i] << 1) | dNext) & 0xff;
+    wave[1][i] = ((b[i] >> 1) | bPrev) & 0xff;
+    wave[2][i] = ((c[i] << 1) | cPrev) & 0xff;
+  }
+}
+
+function fwSeedBitmap(wave: Uint8Array[], slot: number): void {
+  for (let cell = 0; cell < MATRIX_SLOTS.length; cell++) {
+    if (MATRIX_SLOTS[cell] === slot) {
+      const col = Math.floor(cell / 6);
+      const row = cell % 6;
+      const bit = 1 << row;
+      for (const plane of wave) plane[col] |= bit;
+    }
+  }
+}
+
+function fwSpeedRing(key: PositionedKey, keys: readonly PositionedKey[]): number {
+  const center = keys.find((candidate) => candidate.label === "U");
+  if (!center) return 0;
+  const ux = center.x + center.w / 2;
+  const uy = center.y + center.h / 2;
+  const dx = key.x + key.w / 2 - ux;
+  const dy = key.y + key.h / 2 - uy;
+  const distance = Math.hypot(dx, dy);
+  const bounds = [14.5, 41.3, 71.3, 96.2, 119.8, 151.0, 185.5, 206.1, 239.7];
+  return bounds.filter((bound) => distance > bound).length;
+}
+
 interface RainDrop {
   column: number;
   head: number;
@@ -370,11 +485,74 @@ export class FirmwareSim {
   private sparkColours: RGB[];
   private drops: RainDrop[] = [];
   private rng = 0x9e3779b9;
+  private phase = new Uint8Array(128);
+  private hueTable = new Uint8Array(128);
+  private wave = Array.from({ length: 4 }, () => new Uint8Array(23));
+  private timerA = 0;
+  private timerB = 0;
+  private tickCarry = 0;
+  private cartoonState = 0;
+  private cartoonIndex = 0;
+  private cartoonHue = 0;
 
   constructor(keyCount: number) {
     this.pressed = new Float32Array(keyCount).fill(-1e9);
     this.sparks = new Float32Array(keyCount);
     this.sparkColours = Array.from({ length: keyCount }, (): RGB => [255, 255, 255]);
+  }
+
+  private cartoonSpawn(slot: number, random: boolean): void {
+    if (slot >= 128) return;
+    this.phase[slot] = 0xfe;
+    if (random) {
+      this.cartoonHue = (this.cartoonHue + 0x0b) & 0xff;
+      this.hueTable[slot] = this.cartoonHue;
+    } else {
+      this.hueTable[slot] = 0;
+    }
+  }
+
+  private cartoonStep(random: boolean): void {
+    switch (this.cartoonState) {
+      case 0: {
+        const base = this.cartoonIndex * 6;
+        for (let offset = 0; offset < 6; offset++) {
+          this.cartoonSpawn(CARTOON_GROUPS[base + offset], random);
+        }
+        this.cartoonIndex += 1;
+        if (this.cartoonIndex >= 20) {
+          this.cartoonIndex = 0;
+          this.cartoonState = 1;
+        }
+        break;
+      }
+      case 1:
+        if (this.cartoonIndex < 31) {
+          const pair = this.cartoonIndex & 0x0f;
+          this.cartoonSpawn(CARTOON_PAIRS[pair * 2], random);
+          this.cartoonSpawn(CARTOON_PAIRS[pair * 2 + 1], random);
+          this.cartoonIndex += 1;
+        } else if (this.phase[0x42] === 0) {
+          this.cartoonState = 2;
+          this.cartoonIndex = 0;
+        }
+        break;
+      case 2:
+        fwSeedBitmap(this.wave, 0x42);
+        this.cartoonState = 3;
+        break;
+      case 3:
+        fwScanBitmap(this.wave, this.phase);
+        fwWaveTransform(this.wave);
+        if (this.phase[5] !== 0) this.cartoonState = 4;
+        break;
+      case 4:
+        if (this.phase[5] === 0) {
+          this.cartoonState = 0;
+          this.cartoonIndex = 0;
+        }
+        break;
+    }
   }
 
   private rand01(): number {
@@ -419,6 +597,21 @@ export class FirmwareSim {
       this.drops = [];
       this.sparks.fill(0);
       this.sparkColours = Array.from({ length: keys.length }, (): RGB => [255, 255, 255]);
+      this.phase.fill(0);
+      this.hueTable.fill(0);
+      this.wave = Array.from({ length: 4 }, () => new Uint8Array(23));
+      this.timerA = 0;
+      this.timerB = 0;
+      this.tickCarry = 0;
+      this.cartoonState = 0;
+      this.cartoonIndex = 0;
+      this.cartoonHue = 0;
+      if (mode === "wave") {
+        for (const plane of this.wave) plane[9] = 0x40;
+        for (let slot = 0; slot < 128; slot++) {
+          this.hueTable[slot] = (slot * 53 + 17) % 192;
+        }
+      }
       this.lastT = t;
     }
     if (!this.initialized) {
@@ -427,7 +620,8 @@ export class FirmwareSim {
     }
     const dt = Math.max(0, t - this.lastT);
     this.lastT = t;
-    const rate = FIRMWARE_RATE[Math.max(0, Math.min(4, Math.round(speed)))];
+    const sp = Math.max(0, Math.min(4, Math.round(speed)));
+    const rate = FIRMWARE_RATE[sp];
     const level = 0.2 + (0.8 * Math.max(0, Math.min(4, Math.round(brightness)))) / 4;
     const colourF = rgbToF(colour);
     const hue0 = hueOf(colour) / 360;
@@ -455,18 +649,74 @@ export class FirmwareSim {
       for (const drop of this.drops) drop.head += dt * drop.speed * rate;
       this.drops = this.drops.filter((drop) => drop.head < 1.4);
     }
-    if (mode === "stars" || mode === "flowers") {
+    if (mode === "stars") {
       const decay = Math.exp(-dt * 2.5 * rate);
       for (let index = 0; index < this.sparks.length; index++) this.sparks[index] *= decay;
-      const chance = dt * (mode === "stars" ? 0.25 : 0.6) * rate;
-      const randomColours = random || mode === "flowers";
+      const chance = dt * 0.25 * rate;
       for (let index = 0; index < keys.length; index++) {
         if (this.rand01() < chance) {
           this.sparks[index] = 1;
-          this.sparkColours[index] = randomColours ? hsv01(this.rand01(), 1, 1) : colourF;
+          this.sparkColours[index] = random ? hsv01(this.rand01(), 1, 1) : colourF;
         }
       }
     }
+
+    if (mode === "wave" || mode === "cartoon") {
+      this.tickCarry += dt;
+      let ticks = Math.floor(this.tickCarry / FW_TICK);
+      if (ticks > 10000) {
+        ticks = 10000;
+        this.tickCarry = 0;
+      } else {
+        this.tickCarry -= ticks * FW_TICK;
+      }
+      for (let tick = 0; tick < ticks; tick++) {
+        if (mode === "wave") {
+          const bits = this.wave[0][9] | this.wave[1][9] | this.wave[2][9] | this.wave[3][9];
+          if (bits === 0x01 || bits === 0x40) {
+            for (const plane of this.wave) plane[9] |= bits;
+          }
+          this.timerA += 1;
+          this.timerB += 1;
+          if (this.timerA >= 25 * sp + 50) {
+            this.timerA = 0;
+            fwScanBitmap(this.wave, this.phase);
+            fwWaveTransform(this.wave);
+          }
+          if (this.timerB >= 2 * (sp + 2)) {
+            this.timerB = 0;
+            fwPhaseDecay(this.phase);
+          }
+        } else {
+          this.timerB += 1;
+          this.timerA += 1;
+          if (this.timerB >= 2 * (sp + 2)) {
+            this.timerB = 0;
+            fwPhaseDecay(this.phase);
+          }
+          if (this.timerA >= 20 * (sp + 1)) {
+            this.timerA = 0;
+            this.cartoonStep(random);
+          }
+        }
+      }
+    }
+
+    const keyOrders = keys.map((key) =>
+      SLOT_ORDER.indexOf((key as PositionedKey & { slot?: number }).slot ?? 0),
+    );
+    const speedRings = mode === "speed" ? keys.map((key) => fwSpeedRing(key, keys)) : [];
+    const spectrumInterval = FW_TICK * (40 * sp + 60);
+    const spectrumSteps = Math.floor(Math.max(0, t) / spectrumInterval);
+    const spectrumPhase = direction === 0 ? -spectrumSteps : spectrumSteps;
+    const serpentineInterval = FW_TICK * (5 * sp + 5);
+    const serpentineSteps = Math.floor(Math.max(0, t) / serpentineInterval);
+    const serpentineBase = direction === 0 ? -serpentineSteps : serpentineSteps;
+    const speedInterval = FW_TICK * 20;
+    const speedSteps = Math.floor(Math.max(0, t) / speedInterval);
+    const speedBase = direction === 0 ? -speedSteps : speedSteps;
+    const flowerInterval = FW_TICK * (5 * sp + 25);
+    const flowerSteps = Math.floor(Math.max(0, t) / flowerInterval);
 
     const out: RGB[] = Array.from({ length: ledCount }, (): RGB => [0, 0, 0]);
     const tau = Math.PI * 2;
@@ -474,6 +724,7 @@ export class FirmwareSim {
       const key = keys[index];
       const [cx, cy, yy] = positions[index];
       const x = direction === 1 ? 1 - cx : cx;
+      const slot = (key as PositionedKey & { slot?: number }).slot ?? 0;
       let result: [number, number, number] = [0, 0, 0];
       switch (mode) {
         case "custom":
@@ -491,11 +742,16 @@ export class FirmwareSim {
         case "corrugated":
           result = hsv01(x * 0.9 - t * 0.35 * rate, 1, 1);
           break;
-        case "wave":
-          result = hsv01(x * 0.6 + yy * 0.8 - t * 0.3 * rate, 1, 1);
+        case "wave": {
+          const p = this.phase[slot] ?? 0;
+          if (p !== 0) {
+            const base = random ? hsv01((this.hueTable[slot] ?? 0) / 192, 1, 1) : colourF;
+            result = scale3(base, p / 255);
+          }
           break;
+        }
         case "spectrum":
-          result = hsv01((x + yy) * 0.7 - t * 0.25 * rate, 1, 1);
+          result = fwPalette(spectrumPhase);
           break;
         case "roll": {
           const rollY = direction === 1 ? 1 - cy : cy;
@@ -503,25 +759,25 @@ export class FirmwareSim {
           break;
         }
         case "speed": {
-          const period = 0.7 / rate;
-          const velocity = 1.2 * rate;
-          const current = Math.floor(t / period);
-          let best: [number, number, number] = [0, 0, 0];
-          for (let k = current - 2; k <= current; k++) {
-            if (k < 0) continue;
-            const pos = (t - k * period) * velocity;
-            const band = Math.exp(-Math.pow((x - pos) / 0.06, 2));
-            const pulse = hsv01(hue0 + 0.17 * k, 1, 1);
-            best = max3(best, scale3(pulse, band));
-          }
-          result = best;
+          const ring = speedRings[index] ?? 0;
+          result = fwPalette(speedBase + 16 * (ring + 1));
           break;
         }
         case "serpentine": {
-          const row = Math.round(cy * 5);
-          const baseX = ((row % 2) + 2) % 2 === 0 ? x : 1 - x;
-          const path = baseX / 6 + row / 6;
-          result = hsv01(path * 1.5 - t * 0.3 * rate, 1, 1);
+          const order = Math.max(0, keyOrders[index]);
+          if (random) {
+            const phase = (((serpentineBase + 5 * order) % 192) + 192) % 192;
+            result = fwPalette(phase);
+          } else {
+            const phase = (((serpentineBase + 5 * order) % 96) + 96) % 96;
+            result = scale3(colourF, SERP_BRIGHT[phase] / 255);
+          }
+          break;
+        }
+        case "flowers": {
+          const order = Math.max(0, keyOrders[index]);
+          const hue = (((33 * (order + 1) + flowerSteps) % 192) + 192) % 192;
+          result = fwPalette(hue);
           break;
         }
         case "cloud": {
@@ -555,19 +811,11 @@ export class FirmwareSim {
           break;
         }
         case "cartoon": {
-          const period = 3 / rate;
-          const cycle = Math.floor(t / period);
-          const p = t / period - cycle;
-          const radius = 0.06 + 0.3 * Math.min(1, p / 0.6);
-          const fade = p < 0.6 ? 1 : Math.max(0, 1 - (p - 0.6) / 0.35);
-          const jIndex = keys.findIndex(
-            (candidate) => (candidate as PositionedKey & { label?: string }).label === "J",
-          );
-          const useIndex = jIndex >= 0 ? jIndex : Math.floor(keys.length / 2);
-          const jPos = positions[useIndex] || [0.55, 0.16, 0.16];
-          const d = Math.hypot(cx - jPos[0], yy - jPos[2]);
-          const value = Math.max(0, Math.min(1, 1 - d / radius)) * fade;
-          result = scale3(hsv01(hue0 + 0.23 * cycle + d, 1, 1), value);
+          const p = this.phase[slot] ?? 0;
+          if (p !== 0) {
+            const base = random ? hsv01(((this.hueTable[slot] ?? 0) % 192) / 192, 1, 1) : colourF;
+            result = scale3(base, p / 255);
+          }
           break;
         }
         case "rain": {
@@ -581,8 +829,7 @@ export class FirmwareSim {
           }
           break;
         }
-        case "stars":
-        case "flowers": {
+        case "stars": {
           const spark = this.sparks[index] ?? 0;
           const col = this.sparkColours[index] ?? colourF;
           result = scale3(col, spark);

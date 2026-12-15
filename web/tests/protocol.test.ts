@@ -242,12 +242,165 @@ describe("firmware effect simulation", () => {
     expect(frame[f1.led]).not.toEqual(frame[ctrl.led]);
   });
 
-  test("cartoon grows from the center cluster", () => {
+  test("spectrum is a uniform rotating rainbow", () => {
+    const renderWith = (colour: RGB, t: number, direction = 0): RGB[] => {
+      const sim = new FirmwareSim(keys.length);
+      return sim.render(
+        "spectrum",
+        t,
+        keys,
+        layout.led_count,
+        colour,
+        4,
+        2,
+        direction,
+        0,
+        false,
+        base,
+      );
+    };
+    const frame = renderWith([255, 255, 255], 0.2);
+    const first = frame[keys[0].led].join(",");
+    expect(keys.every((key) => frame[key.led].join(",") === first)).toBe(true);
+    expect(renderWith([255, 0, 0], 0.2)).toEqual(renderWith([0, 0, 255], 0.2));
+    expect(renderWith([255, 255, 255], 0.2)).not.toEqual(renderWith([255, 255, 255], 0.3));
+    expect(renderWith([255, 255, 255], 0.2, 0)).not.toEqual(renderWith([255, 255, 255], 0.2, 1));
+  });
+
+  test("serpentine is a single-colour brightness wave or rainbow", () => {
+    const single = new FirmwareSim(keys.length);
+    const frame = single.render(
+      "serpentine",
+      0.2,
+      keys,
+      layout.led_count,
+      [255, 0, 0],
+      4,
+      2,
+      0,
+      0,
+      false,
+      base,
+    );
+    const lit = keys.map((key) => frame[key.led]).filter((pixel) => pixel.some((c) => c > 0));
+    expect(lit.length).toBeGreaterThan(0);
+    expect(lit.every((pixel) => pixel[2] === 0 && pixel[1] <= pixel[0] * 0.3)).toBe(true);
+    expect(new Set(lit.map((pixel) => pixel.join(","))).size).toBeGreaterThan(1);
+
+    const rainbow = new FirmwareSim(keys.length);
+    const colours = rainbow.render(
+      "serpentine",
+      0.2,
+      keys,
+      layout.led_count,
+      [255, 64, 0],
+      4,
+      2,
+      0,
+      0,
+      true,
+      base,
+    );
+    expect(new Set(keys.map((key) => colours[key.led].join(","))).size).toBeGreaterThan(8);
+  });
+
+  test("flowers keys follow firmware key order", () => {
+    const renderWith = (colour: RGB): RGB[] => {
+      const sim = new FirmwareSim(keys.length);
+      return sim.render("flowers", 0.2, keys, layout.led_count, colour, 4, 2, 0, 0, false, base);
+    };
+    const frame = renderWith([255, 255, 255]);
+    expect(frame).toEqual(renderWith([255, 0, 0]));
+    expect(new Set(keys.map((key) => frame[key.led].join(","))).size).toBeGreaterThan(10);
+    const later = new FirmwareSim(keys.length).render(
+      "flowers",
+      0.4,
+      keys,
+      layout.led_count,
+      [255, 255, 255],
+      4,
+      2,
+      0,
+      0,
+      false,
+      base,
+    );
+    expect(frame).not.toEqual(later);
+  });
+
+  test("speed is concentric rainbow rings", () => {
+    const renderWith = (colour: RGB, direction = 0): RGB[] => {
+      const sim = new FirmwareSim(keys.length);
+      return sim.render(
+        "speed",
+        0.2,
+        keys,
+        layout.led_count,
+        colour,
+        4,
+        2,
+        direction,
+        0,
+        false,
+        base,
+      );
+    };
+    const frame = renderWith([255, 255, 255]);
+    expect(frame).toEqual(renderWith([255, 0, 0]));
+    const byLabel = (label: string): RGB => frame[keys.find((key) => key.label === label)!.led];
+    const u = byLabel("U");
+    const right = byLabel("Right");
+    const ring = ["I", "Y", "J", "7", "8", "H"].map(byLabel);
+    expect(ring.every((pixel) => pixel.join(",") === ring[0].join(","))).toBe(true);
+    expect(u).not.toEqual(ring[0]);
+    expect(right).not.toEqual(ring[0]);
+    expect(renderWith([255, 255, 255], 0)).not.toEqual(renderWith([255, 255, 255], 1));
+  });
+
+  test("wave is a moving diagonal fade", () => {
     const sim = new FirmwareSim(keys.length);
-    const frame = render(sim, "cartoon", 1, [255, 255, 255]);
-    const j = keys.find((key) => key.label === "J")!;
-    const esc = keys.find((key) => key.label === "Esc")!;
-    const lum = (pixel: RGB) => pixel[0] * 0.299 + pixel[1] * 0.587 + pixel[2] * 0.114;
-    expect(lum(frame[j.led])).toBeGreaterThan(lum(frame[esc.led]));
+    let maxLit = 0;
+    let changed = false;
+    let previous: RGB[] | undefined;
+    for (let step = 0; step < 90; step++) {
+      const t = step / 30;
+      const frame = render(sim, "wave", t, [255, 255, 255]);
+      if (step === 0) {
+        expect(frame.every((pixel) => pixel.every((channel) => channel === 0))).toBe(true);
+      }
+      const lit = frame.filter((pixel) => pixel.some((channel) => channel > 0));
+      maxLit = Math.max(maxLit, lit.length);
+      expect(lit.every((pixel) => pixel[0] === pixel[1] && pixel[1] === pixel[2])).toBe(true);
+      if (previous)
+        changed ||= previous.some((pixel, index) => pixel.join() !== frame[index].join());
+      previous = frame;
+    }
+    expect(maxLit).toBeGreaterThan(20);
+    expect(changed).toBe(true);
+  });
+
+  test("cartoon runs the firmware cycle", () => {
+    const sim = new FirmwareSim(keys.length);
+    const firstLit = new Map<string, number>();
+    const targets = ["Esc", "J", "F9", "Ctrl"];
+    const targetKeys = targets.map((label) => keys.find((key) => key.label === label)!);
+    let changed = false;
+    let previous: RGB[] | undefined;
+    for (let step = 0; step < 120; step++) {
+      const t = step / 30;
+      const frame = render(sim, "cartoon", t, [255, 255, 255]);
+      for (let index = 0; index < targets.length; index++) {
+        const key = targetKeys[index];
+        if (!firstLit.has(targets[index]) && frame[key.led].some((channel) => channel > 10)) {
+          firstLit.set(targets[index], t);
+        }
+      }
+      if (previous)
+        changed ||= previous.some((pixel, index) => pixel.join() !== frame[index].join());
+      previous = frame;
+    }
+    expect(changed).toBe(true);
+    expect(firstLit.get("Esc")!).toBeLessThan(firstLit.get("J")!);
+    expect(firstLit.get("J")!).toBeLessThan(firstLit.get("F9")!);
   });
 });
