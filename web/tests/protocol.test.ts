@@ -9,7 +9,7 @@ import {
   clamp255,
   directionLabelsForMode,
   effectLeds,
-  firmwareEffectLeds,
+  FirmwareSim,
   hsvToRgb,
   supportsVariant,
   legacyFrameReports,
@@ -174,9 +174,19 @@ describe("firmware effect simulation", () => {
   const keys = layout.keys;
   const base: RGB[] = Array.from({ length: layout.led_count }, (): RGB => [255, 255, 255]);
 
+  const render = (
+    sim: FirmwareSim,
+    mode: string,
+    t: number,
+    colour: RGB = [255, 80, 20],
+    brightness = 4,
+    random = false,
+  ): RGB[] =>
+    sim.render(mode, t, keys, layout.led_count, colour, brightness, 2, 0, 0, random, base);
+
   test("direction and variant capabilities match the protocol", () => {
     expect(directionLabelsForMode("serpentine")).toEqual(["Clockwise", "Anticlockwise"]);
-    expect(directionLabelsForMode("roll")).toEqual(["Down to up", "Up to down"]);
+    expect(directionLabelsForMode("roll")).toEqual(["Top to bottom", "Bottom to top"]);
     expect(directionLabelsForMode("speed")).toEqual(["Outside in", "Inside out"]);
     expect(directionLabelsForMode("normal")).toBeNull();
     expect(supportsVariant("surmount")).toBe(true);
@@ -184,67 +194,60 @@ describe("firmware effect simulation", () => {
   });
 
   test("normal and custom modes match the base colours", () => {
-    const normal = firmwareEffectLeds(
-      "normal",
-      1.2,
-      keys,
-      layout.led_count,
-      [255, 80, 20],
-      4,
-      2,
-      0,
-      0,
-      false,
-      base,
-    );
+    const sim = new FirmwareSim(keys.length);
+    const normal = render(sim, "normal", 1.2);
     for (const key of keys) expect(normal[key.led]).toEqual([255, 80, 20]);
-    const custom = firmwareEffectLeds(
-      "custom",
-      1.2,
-      keys,
-      layout.led_count,
-      [255, 80, 20],
-      4,
-      2,
-      0,
-      0,
-      false,
-      base,
-    );
+    const custom = render(sim, "custom", 1.2);
     for (const key of keys) expect(custom[key.led]).toEqual([255, 255, 255]);
-    const dim = firmwareEffectLeds(
-      "normal",
-      0,
-      keys,
-      layout.led_count,
-      [255, 80, 20],
-      0,
-      2,
-      0,
-      0,
-      false,
-      base,
-    );
-    expect(dim.every((pixel) => pixel.every((channel) => channel === 0))).toBe(true);
+    const dim = render(sim, "normal", 1.2, [255, 80, 20], 0);
+    expect(dim.some((pixel) => pixel.some((channel) => channel > 0))).toBe(true);
+    expect(dim.every((pixel) => pixel[0] < 255)).toBe(true);
   });
 
-  test("every firmware mode produces a non-empty frame", () => {
-    for (const mode of Object.keys(MODES)) {
-      const frame = firmwareEffectLeds(
-        mode,
-        1.2,
-        keys,
-        layout.led_count,
-        [255, 80, 20],
-        4,
-        2,
-        0,
-        0,
-        false,
-        base,
-      );
-      expect(frame.length).toBe(layout.led_count);
-      expect(frame.some((pixel) => pixel.some((channel) => channel > 0))).toBe(true);
+  test("reactive modes wait for a key press", () => {
+    for (const mode of ["reaction", "ripples", "traverse"]) {
+      const sim = new FirmwareSim(keys.length);
+      const idle = render(sim, mode, 1);
+      expect(idle.every((pixel) => pixel.every((channel) => channel === 0))).toBe(true);
+      sim.press(keys[40].led, 1, keys);
+      const lit = render(sim, mode, 1.05);
+      expect(lit.some((pixel) => pixel.some((channel) => channel > 0))).toBe(true);
     }
+  });
+
+  test("every firmware mode produces a visible frame", () => {
+    for (const mode of Object.keys(MODES)) {
+      const sim = new FirmwareSim(keys.length);
+      let lit = false;
+      for (let step = 0; step < 90; step++) {
+        const t = step / 30;
+        if (["reaction", "ripples", "traverse"].includes(mode) && step === 30) {
+          sim.press(keys[40].led, t, keys);
+        }
+        const frame = render(sim, mode, t);
+        expect(frame.length).toBe(layout.led_count);
+        lit ||= frame.some((pixel) => pixel.some((channel) => channel > 0));
+      }
+      expect(lit, mode).toBe(true);
+    }
+  });
+
+  test("roll is a vertical rainbow", () => {
+    const sim = new FirmwareSim(keys.length);
+    const frame = render(sim, "roll", 0.5, [255, 255, 255]);
+    const f1 = keys.find((key) => key.label === "F1")!;
+    const f2 = keys.find((key) => key.label === "F2")!;
+    const ctrl = keys.find((key) => key.label === "Ctrl")!;
+    expect(frame[f1.led]).toEqual(frame[f2.led]);
+    expect(frame[f1.led]).not.toEqual(frame[ctrl.led]);
+  });
+
+  test("cartoon grows from the center cluster", () => {
+    const sim = new FirmwareSim(keys.length);
+    const frame = render(sim, "cartoon", 1, [255, 255, 255]);
+    const j = keys.find((key) => key.label === "J")!;
+    const esc = keys.find((key) => key.label === "Esc")!;
+    const lum = (pixel: RGB) => pixel[0] * 0.299 + pixel[1] * 0.587 + pixel[2] * 0.114;
+    expect(lum(frame[j.led])).toBeGreaterThan(lum(frame[esc.led]));
   });
 });

@@ -71,7 +71,7 @@ pub fn firmware_mode_name(id: u8) -> String {
 pub fn mode_direction_labels(name: &str) -> Option<(&'static str, &'static str)> {
     match firmware_mode_id(name) {
         0x03 => Some(("Clockwise", "Anticlockwise")),
-        0x0C => Some(("Down to up", "Up to down")),
+        0x0C => Some(("Top to bottom", "Bottom to top")),
         0x12 => Some(("Outside in", "Inside out")),
         _ => None,
     }
@@ -298,13 +298,26 @@ pub fn appearing_effect(
     out
 }
 
-fn scale_rgb(colour: Rgb, factor: f32) -> Rgb {
-    let scale = |value: u8| (value as f32 * factor).round().clamp(0.0, 255.0) as u8;
-    Rgb {
-        r: scale(colour.r),
-        g: scale(colour.g),
-        b: scale(colour.b),
-    }
+const FIRMWARE_RATE: [f32; 5] = [2.0, 1.4, 1.0, 0.7, 0.45];
+
+fn rgb_to_f(colour: Rgb) -> [f32; 3] {
+    [
+        colour.r as f32 / 255.0,
+        colour.g as f32 / 255.0,
+        colour.b as f32 / 255.0,
+    ]
+}
+
+fn hsv01(hue: f32, saturation: f32, value: f32) -> [f32; 3] {
+    rgb_to_f(hsv_to_rgb(hue * 360.0, saturation, value))
+}
+
+fn scale3(colour: [f32; 3], factor: f32) -> [f32; 3] {
+    [colour[0] * factor, colour[1] * factor, colour[2] * factor]
+}
+
+fn max3(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0].max(b[0]), a[1].max(b[1]), a[2].max(b[2])]
 }
 
 fn hue_of(colour: Rgb) -> f32 {
@@ -327,231 +340,377 @@ fn hue_of(colour: Rgb) -> f32 {
     hue.rem_euclid(360.0)
 }
 
-fn hash01(seed: u32) -> f32 {
-    let mut x = seed.wrapping_add(0x9e37_79b9);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7feb_352d);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846c_a68b);
-    x ^= x >> 16;
-    (x & 0x00ff_ffff) as f32 / 16_777_215.0
+#[derive(Clone, Copy)]
+struct RainDrop {
+    column: f32,
+    head: f32,
+    speed: f32,
+    hue: f32,
 }
 
-fn firmware_hue(led: u16, formula: f32, random: bool) -> f32 {
-    if random {
-        hash01(led as u32 * 37 + 11) * 360.0
-    } else {
-        formula.rem_euclid(360.0)
-    }
+/// Stateful approximation of the keyboard's built-in firmware lighting effects.
+/// Ported from the observed behaviour documented by evision-rgb.
+pub struct FirmwareSim {
+    last_t: f32,
+    initialized: bool,
+    mode: String,
+    pressed: Vec<f32>,
+    press_xy: Vec<(f32, f32, f32)>,
+    sparks: Vec<f32>,
+    spark_colours: Vec<[f32; 3]>,
+    drops: Vec<RainDrop>,
+    rng: u32,
 }
 
-/// Approximate the keyboard's stored light effects for the on-screen preview.
-/// This is a visual simulation only; Apply writes the real firmware settings.
-#[allow(clippy::too_many_arguments)]
-pub fn firmware_effect_leds(
-    mode: &str,
-    t: f32,
-    keys: &[KeyLayout],
-    led_count: usize,
-    colour: Rgb,
-    brightness: u8,
-    speed: u8,
-    direction: u8,
-    variant: u8,
-    random: bool,
-    base: &HashMap<u16, Rgb>,
-) -> Vec<Rgb> {
-    let brightness_factor = brightness.min(4) as f32 / 4.0;
-    if brightness_factor <= 0.0 {
-        return vec![Rgb::BLACK; led_count];
-    }
-    let speed_factor = match speed {
-        0 => 0.35,
-        1 => 0.65,
-        2 => 1.0,
-        3 => 1.5,
-        _ => 2.2,
-    };
-    let time = t * speed_factor;
-    let max_x = keys
-        .iter()
-        .map(|key| key.x + key.w)
-        .fold(1.0f32, f32::max)
-        .max(1.0);
-    let max_y = keys
-        .iter()
-        .map(|key| key.y + key.h)
-        .fold(1.0f32, f32::max)
-        .max(1.0);
-    let base_hue = hue_of(colour);
-    let mut out = vec![Rgb::BLACK; led_count];
-    for key in keys {
-        let cx = (key.x + key.w / 2.0) / max_x;
-        let cy = (key.y + key.h / 2.0) / max_y;
-        let x = if direction == 0 { cx } else { 1.0 - cx };
-        let y = cy;
-        let led = key.led;
-        let key_colour = if random {
-            hsv_to_rgb(hash01(led as u32 * 37 + 11) * 360.0, 0.9, 1.0)
-        } else {
-            colour
-        };
-        let colour = match mode {
-            "normal" => key_colour,
-            "custom" => base.get(&led).copied().unwrap_or(Rgb::BLACK),
-            "breath" => {
-                let pulse = 0.2 + 0.8 * (0.5 + 0.5 * (time * 2.0).sin());
-                scale_rgb(key_colour, pulse)
-            }
-            "spectrum" => hsv_to_rgb((x * 180.0 + y * 90.0 + time * 42.0) % 360.0, 0.9, 0.95),
-            "wave" => {
-                let value = 0.3
-                    + 0.7
-                        * (0.5 + 0.5 * ((x * 2.0 + y) * std::f32::consts::TAU - time * 2.0).sin());
-                let hue = firmware_hue(led, x * 240.0 + time * 36.0 + base_hue * 0.2, random);
-                hsv_to_rgb(hue, 0.95, value)
-            }
-            "roll" => {
-                let value =
-                    0.2 + 0.8 * (0.5 + 0.5 * (x * std::f32::consts::TAU * 2.0 - time * 3.0).sin());
-                scale_rgb(key_colour, value)
-            }
-            "corrugated" => {
-                let value = 0.22
-                    + 0.78
-                        * (0.5
-                            + 0.5
-                                * ((x * 4.0 + y * 2.0) * std::f32::consts::TAU - time * 2.4).sin());
-                scale_rgb(key_colour, value)
-            }
-            "cloud" => {
-                let cloud =
-                    0.5 + 0.25 * ((x * 5.0 + time * 0.7).sin() + (y * 4.0 - time * 0.5).sin());
-                let value = 0.25 + 0.75 * cloud.clamp(0.0, 1.0);
-                let hue = firmware_hue(led, base_hue + x * 50.0 + y * 30.0 + time * 12.0, random);
-                hsv_to_rgb(hue, 0.55, value)
-            }
-            "serpentine" => {
-                let head = (time * 0.45).rem_euclid(1.4) - 0.2;
-                let distance = (x + y * 0.25 - head).abs();
-                let value = if distance < 0.16 {
-                    1.0 - distance / 0.16 * 0.65
-                } else {
-                    0.08
-                };
-                let hue = firmware_hue(led, base_hue + head * 180.0 + y * 40.0, random);
-                hsv_to_rgb(hue, 0.95, value)
-            }
-            "reaction" => {
-                let period = 1.2;
-                let phase = (time * 0.8 + hash01(led as u32 * 53 + 7) * period) % period;
-                let value = if phase < 0.22 {
-                    1.0 - phase / 0.22 * 0.75
-                } else {
-                    0.07
-                };
-                let hue = firmware_hue(led, base_hue + 20.0 + y * 60.0, random);
-                hsv_to_rgb(hue, 0.85, value)
-            }
-            "ripples" => {
-                let distance = ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt();
-                let value = 0.2 + 0.8 * (0.5 + 0.5 * (distance * 18.0 - time * 4.0).sin());
-                let hue = firmware_hue(led, base_hue + distance * 180.0 + time * 15.0, random);
-                hsv_to_rgb(hue, 0.85, value)
-            }
-            "traverse" => {
-                let head = (time * 0.35).rem_euclid(1.3) - 0.15;
-                let distance = (x - head).abs();
-                let value = if distance < 0.12 {
-                    1.0 - distance / 0.12 * 0.55
-                } else {
-                    0.07
-                };
-                scale_rgb(key_colour, value)
-            }
-            "stars" => {
-                let phase = (time * 0.55 + hash01(led as u32 * 71 + 3)) % 1.0;
-                let value = if phase > 0.82 {
-                    (phase - 0.82) / 0.18
-                } else {
-                    0.04
-                };
-                let hue = firmware_hue(led, base_hue + 20.0, random);
-                hsv_to_rgb(hue, 0.55, value)
-            }
-            "flowers" => {
-                let angle = (y - 0.5).atan2(x - 0.5);
-                let distance = ((x - 0.5).powi(2) + (y - 0.5).powi(2)).sqrt();
-                let bloom = 0.5 + 0.5 * (angle * 6.0 + time * 1.5).sin();
-                let wave = 0.5 + 0.5 * (distance * 12.0 - time * 2.0).sin();
-                let value = (0.2 + 0.8 * wave * (0.55 + 0.45 * bloom)).clamp(0.0, 1.0);
-                let hue = firmware_hue(led, base_hue + angle.to_degrees() + time * 18.0, random);
-                hsv_to_rgb(hue, 0.85, value)
-            }
-            "cartoon" => {
-                let cell = (x * 4.0).floor() as i32 + (y * 3.0).floor() as i32;
-                let flow = (time * 0.8).floor() as i32;
-                let hue = ((cell + flow) * 60).rem_euclid(360) as f32;
-                hsv_to_rgb(firmware_hue(led, hue, random), 0.85, 1.0)
-            }
-            "rain" => {
-                let column = (x * 8.0).floor() as u32;
-                let column_hash = hash01(column * 29 + 5);
-                let phase = (time * (0.55 + column_hash * 0.75) + column_hash * 7.0) % 1.0;
-                let distance = (y - phase).abs();
-                let value = (1.0 - distance / 0.16).max(0.0) * (0.45 + 0.55 * column_hash);
-                let hue = firmware_hue(led, 190.0 + 50.0 * column_hash, random);
-                hsv_to_rgb(hue, 0.75, value)
-            }
-            "scan" => {
-                let head = (time * 0.5).rem_euclid(1.2) - 0.1;
-                let distance = (x - head).abs();
-                let value = (1.0 - distance / 0.18).max(0.0);
-                let hue = firmware_hue(led, 200.0 + 60.0 * value, random);
-                hsv_to_rgb(hue, 0.9, value)
-            }
-            "surmount" => {
-                let value = match variant.min(3) {
-                    0 => {
-                        0.25 + 0.75
-                            * (0.5 + 0.5 * (x * std::f32::consts::TAU * 4.0 - time * 2.5).sin())
-                    }
-                    1 => {
-                        if ((x * 6.0 + time * 0.4).floor() as i32) % 2 == 0 {
-                            1.0
-                        } else {
-                            0.16
-                        }
-                    }
-                    2 => {
-                        let cell = (x * 4.0).floor() as i32
-                            + (y * 4.0).floor() as i32
-                            + (time * 1.5).floor() as i32;
-                        if cell % 2 == 0 { 1.0 } else { 0.22 }
-                    }
-                    _ => {
-                        0.25 + 0.75
-                            * (0.5
-                                + 0.5 * ((x + y) * 3.0 * std::f32::consts::TAU - time * 3.0).sin())
-                    }
-                };
-                let hue = firmware_hue(led, base_hue + x * 120.0 + y * 60.0, random);
-                hsv_to_rgb(hue, 0.85, value)
-            }
-            "speed" => {
-                let head = (time * 0.6).rem_euclid(1.3) - 0.15;
-                let distance = (x * 0.75 + y * 0.25 - head).abs();
-                let value = (1.0 - distance / 0.14).max(0.0);
-                scale_rgb(key_colour, 0.12 + 0.88 * value)
-            }
-            _ => key_colour,
-        };
-        let colour = scale_rgb(colour, brightness_factor);
-        if (led as usize) < out.len() {
-            out[led as usize] = colour;
+impl FirmwareSim {
+    pub fn new(key_count: usize) -> Self {
+        Self {
+            last_t: 0.0,
+            initialized: false,
+            mode: String::new(),
+            pressed: vec![f32::NEG_INFINITY; key_count],
+            press_xy: Vec::new(),
+            sparks: vec![0.0; key_count],
+            spark_colours: vec![[1.0; 3]; key_count],
+            drops: Vec::new(),
+            rng: 0x9e37_79b9,
         }
     }
-    out
+
+    fn rand01(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x as f64 / u32::MAX as f64) as f32
+    }
+
+    pub fn press_led(&mut self, led: u16, t: f32, keys: &[KeyLayout]) {
+        let Some(index) = keys.iter().position(|key| key.led == led) else {
+            return;
+        };
+        let max_x = keys
+            .iter()
+            .map(|key| key.x + key.w)
+            .fold(1.0f32, f32::max)
+            .max(1.0);
+        let max_y = keys
+            .iter()
+            .map(|key| key.y + key.h)
+            .fold(1.0f32, f32::max)
+            .max(1.0);
+        let key = &keys[index];
+        let x = (key.x + key.w / 2.0) / max_x;
+        let y = (key.y + key.h / 2.0) / max_y * 0.35;
+        if index < self.pressed.len() {
+            self.pressed[index] = t;
+        }
+        self.press_xy.push((t, x, y));
+        if self.press_xy.len() > 128 {
+            let drain = self.press_xy.len() - 128;
+            self.press_xy.drain(0..drain);
+        }
+    }
+
+    /// Render one frame of the selected firmware mode. `mode`, `t` use the
+    /// preview clock; reactive modes stay dark until `press_led` is called.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &mut self,
+        mode: &str,
+        t: f32,
+        keys: &[KeyLayout],
+        led_count: usize,
+        colour: Rgb,
+        brightness: u8,
+        speed: u8,
+        direction: u8,
+        variant: u8,
+        random: bool,
+        base: &HashMap<u16, Rgb>,
+    ) -> Vec<Rgb> {
+        if mode != self.mode {
+            self.mode = mode.to_string();
+            self.pressed.fill(f32::NEG_INFINITY);
+            self.press_xy.clear();
+            self.drops.clear();
+            self.sparks.fill(0.0);
+            self.spark_colours.fill([1.0; 3]);
+            self.last_t = t;
+        }
+        if !self.initialized {
+            self.initialized = true;
+            self.last_t = t;
+        }
+        let dt = (t - self.last_t).max(0.0);
+        self.last_t = t;
+        let rate = FIRMWARE_RATE[speed.min(4) as usize];
+        let level = 0.2 + 0.8 * brightness.min(4) as f32 / 4.0;
+        let colour_f = rgb_to_f(colour);
+        let hue0 = hue_of(colour) / 360.0;
+        let colour_at = |random: bool, k: f32| -> [f32; 3] {
+            if random {
+                hsv01(hue0 + 0.37 * k.floor(), 1.0, 1.0)
+            } else {
+                colour_f
+            }
+        };
+        let max_x = keys
+            .iter()
+            .map(|key| key.x + key.w)
+            .fold(1.0f32, f32::max)
+            .max(1.0);
+        let max_y = keys
+            .iter()
+            .map(|key| key.y + key.h)
+            .fold(1.0f32, f32::max)
+            .max(1.0);
+        let positions: Vec<(f32, f32, f32)> = keys
+            .iter()
+            .map(|key| {
+                let x = (key.x + key.w / 2.0) / max_x;
+                let y = (key.y + key.h / 2.0) / max_y;
+                (x, y, y * 0.35)
+            })
+            .collect();
+
+        if mode == "rain" {
+            let spawn_chance = dt * 2.5 * rate;
+            if !positions.is_empty() && self.rand01() < spawn_chance {
+                let pick = (self.rand01() * positions.len() as f32) as usize;
+                let column = positions[pick.min(positions.len() - 1)].0;
+                let drop_speed = 0.9 + 0.4 * self.rand01();
+                let hue = self.rand01();
+                self.drops.push(RainDrop {
+                    column,
+                    head: -0.05,
+                    speed: drop_speed,
+                    hue,
+                });
+            }
+            for drop in &mut self.drops {
+                drop.head += dt * drop.speed * rate;
+            }
+            self.drops.retain(|drop| drop.head < 1.4);
+        }
+        if mode == "stars" || mode == "flowers" {
+            let decay = (-dt * 2.5 * rate).exp();
+            for spark in &mut self.sparks {
+                *spark *= decay;
+            }
+            let birth_rate = if mode == "stars" { 0.25 } else { 0.6 };
+            let chance = dt * birth_rate * rate;
+            let random_colours = random || mode == "flowers";
+            for index in 0..keys.len() {
+                if self.rand01() < chance {
+                    self.sparks[index] = 1.0;
+                    self.spark_colours[index] = if random_colours {
+                        hsv01(self.rand01(), 1.0, 1.0)
+                    } else {
+                        colour_f
+                    };
+                }
+            }
+        }
+
+        let mut out = vec![Rgb::BLACK; led_count];
+        for (index, key) in keys.iter().enumerate() {
+            let (cx, cy, yy) = positions[index];
+            let x = if direction == 1 { 1.0 - cx } else { cx };
+            let mut result = [0.0f32; 3];
+            match mode {
+                "custom" => {
+                    result = rgb_to_f(base.get(&key.led).copied().unwrap_or(Rgb::BLACK));
+                }
+                "normal" => result = colour_at(random, t * rate / 4.0),
+                "breath" => {
+                    let period = 4.0 / rate;
+                    let v = 0.5 - 0.5 * (std::f32::consts::TAU * t / period).cos();
+                    result = scale3(colour_at(random, t / period), v);
+                }
+                "corrugated" => result = hsv01(x * 0.9 - t * 0.35 * rate, 1.0, 1.0),
+                "wave" => result = hsv01(x * 0.6 + yy * 0.8 - t * 0.3 * rate, 1.0, 1.0),
+                "spectrum" => result = hsv01((x + yy) * 0.7 - t * 0.25 * rate, 1.0, 1.0),
+                "roll" => {
+                    let roll_y = if direction == 1 { 1.0 - cy } else { cy };
+                    result = hsv01(roll_y * 0.8 - t * 0.3 * rate, 1.0, 1.0);
+                }
+                "speed" => {
+                    let period = 0.7 / rate;
+                    let velocity = 1.2 * rate;
+                    let current = (t / period).floor() as i32;
+                    let mut best = [0.0f32; 3];
+                    for k in (current - 2)..=current {
+                        if k < 0 {
+                            continue;
+                        }
+                        let pos = (t - k as f32 * period) * velocity;
+                        let band = (-((x - pos) / 0.06).powi(2)).exp();
+                        let pulse = hsv01(hue0 + 0.17 * k as f32, 1.0, 1.0);
+                        best = max3(best, scale3(pulse, band));
+                    }
+                    result = best;
+                }
+                "serpentine" => {
+                    let row = (cy * 5.0).round();
+                    let base_x = if (row as i32).rem_euclid(2) == 0 {
+                        x
+                    } else {
+                        1.0 - x
+                    };
+                    let path = base_x / 6.0 + row / 6.0;
+                    result = hsv01(path * 1.5 - t * 0.3 * rate, 1.0, 1.0);
+                }
+                "cloud" => {
+                    let n = ((x * 6.0 + t * 0.7 * rate).sin()
+                        + (yy * 14.0 - t * 0.5 * rate).sin()
+                        + ((x + yy) * 4.0 + t * 0.3 * rate).sin())
+                        / 3.0;
+                    result = hsv01(0.5 + n * 0.5 + t * 0.05 * rate, 1.0, 0.6 + 0.4 * n.abs());
+                }
+                "traverse" => {
+                    let presses: Vec<(f32, f32, f32)> = self
+                        .press_xy
+                        .iter()
+                        .copied()
+                        .filter(|press| t - press.0 < 2.0)
+                        .collect();
+                    for (t0, px, py) in presses {
+                        let age = t - t0;
+                        if (yy - py).abs() >= 0.02 {
+                            continue;
+                        }
+                        let dx = (cx - px).abs();
+                        let front = age * 0.9 * rate;
+                        let trail = if dx <= front {
+                            (-(front - dx) / 0.15).exp()
+                        } else {
+                            0.0
+                        };
+                        let v = trail * (1.0 - age / 2.0).max(0.0);
+                        let col = if random {
+                            hsv01(cx * 0.8 + age, 1.0, 1.0)
+                        } else {
+                            colour_f
+                        };
+                        result = max3(result, scale3(col, v));
+                    }
+                }
+                "scan" => {
+                    let raw = (t * 0.5 * rate) % 2.0;
+                    let pos = if raw <= 1.0 { raw } else { 2.0 - raw };
+                    let band = (-((x - pos) / 0.07).powi(2)).exp();
+                    let col = if random {
+                        hsv01(t * 0.1, 1.0, 1.0)
+                    } else {
+                        colour_f
+                    };
+                    result = scale3(col, band);
+                }
+                "cartoon" => {
+                    let period = 3.0 / rate;
+                    let cycle = (t / period).floor();
+                    let p = t / period - cycle;
+                    let radius = 0.06 + 0.3 * (p / 0.6).min(1.0);
+                    let fade = if p < 0.6 {
+                        1.0
+                    } else {
+                        (1.0 - (p - 0.6) / 0.35).max(0.0)
+                    };
+                    let j_index = keys
+                        .iter()
+                        .position(|key| key.display_name() == "J")
+                        .unwrap_or(keys.len() / 2);
+                    let (jx, jyy) = positions
+                        .get(j_index)
+                        .map(|position| (position.0, position.2))
+                        .unwrap_or((0.55, 0.16));
+                    let d = ((cx - jx).powi(2) + (yy - jyy).powi(2)).sqrt();
+                    let v = (1.0 - d / radius).clamp(0.0, 1.0) * fade;
+                    result = scale3(hsv01(hue0 + 0.23 * cycle + d, 1.0, 1.0), v);
+                }
+                "rain" => {
+                    for drop in &self.drops {
+                        if (cx - drop.column).abs() >= 0.04 {
+                            continue;
+                        }
+                        let above = drop.head - cy;
+                        if !(-0.05..0.35).contains(&above) {
+                            continue;
+                        }
+                        let v = (-above.max(0.0) / 0.12).exp();
+                        let col = if random {
+                            hsv01(drop.hue, 1.0, 1.0)
+                        } else {
+                            colour_f
+                        };
+                        result = max3(result, scale3(col, v));
+                    }
+                }
+                "stars" | "flowers" => {
+                    let spark = self.sparks.get(index).copied().unwrap_or(0.0);
+                    let col = self.spark_colours.get(index).copied().unwrap_or(colour_f);
+                    result = scale3(col, spark);
+                }
+                "surmount" => {
+                    let preset = match variant.min(3) {
+                        0 => [1.0, 0.6, 0.75],
+                        1 => [
+                            (colour_f[0] + 1.0) / 2.0,
+                            (colour_f[1] + 1.0) / 2.0,
+                            (colour_f[2] + 1.0) / 2.0,
+                        ],
+                        2 => scale3(colour_f, 0.55),
+                        _ => colour_f,
+                    };
+                    result = preset;
+                }
+                "reaction" | "ripples" => {
+                    let pressed = self
+                        .pressed
+                        .get(index)
+                        .copied()
+                        .unwrap_or(f32::NEG_INFINITY);
+                    let flash = (-(t - pressed).max(0.0) * 2.5 * rate).exp();
+                    let mut frame = scale3(colour_at(random, t), flash);
+                    if mode == "ripples" {
+                        let presses: Vec<(f32, f32, f32)> = self
+                            .press_xy
+                            .iter()
+                            .copied()
+                            .filter(|press| t - press.0 < 1.5)
+                            .collect();
+                        for (t0, px, py) in presses {
+                            let age = t - t0;
+                            let d = ((cx - px).powi(2) + (yy - py).powi(2)).sqrt();
+                            let ring = (-((d - age * 0.9 * rate) / 0.06).powi(2)).exp()
+                                * (1.0 - age / 1.5).max(0.0);
+                            frame = max3(frame, scale3(colour_at(random, t), ring));
+                        }
+                    }
+                    if t - pressed > 5.0 || pressed.is_infinite() {
+                        frame = [0.0; 3];
+                    }
+                    result = frame;
+                }
+                _ => result = colour_f,
+            }
+            let final_colour = [
+                (result[0] * level).clamp(0.0, 1.0),
+                (result[1] * level).clamp(0.0, 1.0),
+                (result[2] * level).clamp(0.0, 1.0),
+            ];
+            if (key.led as usize) < out.len() {
+                out[key.led as usize] = Rgb {
+                    r: (final_colour[0] * 255.0).round() as u8,
+                    g: (final_colour[1] * 255.0).round() as u8,
+                    b: (final_colour[2] * 255.0).round() as u8,
+                };
+            }
+        }
+        out
+    }
 }
 
 pub fn slot_frame(leds: &[Rgb], keys: &[KeyLayout], brightness: u8) -> Vec<u8> {
@@ -1042,7 +1201,8 @@ mod tests {
             g: 80,
             b: 20,
         };
-        let normal = firmware_effect_leds(
+        let mut sim = FirmwareSim::new(layout.keys.len());
+        let normal = sim.render(
             "normal",
             1.2,
             &layout.keys,
@@ -1055,11 +1215,10 @@ mod tests {
             false,
             &base,
         );
-        assert_eq!(normal.len(), layout.led_count);
         for key in &layout.keys {
             assert_eq!(normal[key.led as usize], colour);
         }
-        let custom = firmware_effect_leds(
+        let custom = sim.render(
             "custom",
             1.2,
             &layout.keys,
@@ -1075,29 +1234,9 @@ mod tests {
         for key in &layout.keys {
             assert_eq!(custom[key.led as usize], Rgb::WHITE);
         }
-        for mode in FIRMWARE_MODES {
-            let frame = firmware_effect_leds(
-                mode,
-                1.2,
-                &layout.keys,
-                layout.led_count,
-                colour,
-                4,
-                2,
-                0,
-                0,
-                false,
-                &base,
-            );
-            assert_eq!(frame.len(), layout.led_count);
-            assert!(
-                frame.iter().any(|pixel| *pixel != Rgb::BLACK),
-                "{mode} produced only black"
-            );
-        }
-        let dim = firmware_effect_leds(
+        let dim = sim.render(
             "normal",
-            0.0,
+            1.2,
             &layout.keys,
             layout.led_count,
             colour,
@@ -1108,7 +1247,129 @@ mod tests {
             false,
             &base,
         );
-        assert!(dim.iter().all(|pixel| *pixel == Rgb::BLACK));
+        assert!(dim.iter().any(|pixel| *pixel != Rgb::BLACK));
+        assert!(dim.iter().all(|pixel| *pixel != colour));
+
+        for mode in FIRMWARE_MODES {
+            let mut sim = FirmwareSim::new(layout.keys.len());
+            let mut any_lit = false;
+            let mut last_frame = vec![Rgb::BLACK; layout.led_count];
+            for step in 0..90 {
+                let t = step as f32 / 30.0;
+                if (mode == "reaction" || mode == "ripples" || mode == "traverse") && step == 30 {
+                    sim.press_led(layout.keys[40].led, t, &layout.keys);
+                }
+                last_frame = sim.render(
+                    mode,
+                    t,
+                    &layout.keys,
+                    layout.led_count,
+                    colour,
+                    4,
+                    2,
+                    0,
+                    0,
+                    false,
+                    &base,
+                );
+                any_lit |= last_frame.iter().any(|pixel| *pixel != Rgb::BLACK);
+            }
+            assert_eq!(last_frame.len(), layout.led_count);
+            assert!(any_lit, "{mode} produced only black");
+        }
+    }
+
+    #[test]
+    fn reactive_firmware_modes_wait_for_a_press() {
+        let layout = Layout::load().expect("embedded layout");
+        let base = HashMap::new();
+        let colour = Rgb { r: 255, g: 0, b: 0 };
+        for mode in ["reaction", "ripples", "traverse"] {
+            let mut sim = FirmwareSim::new(layout.keys.len());
+            let idle = sim.render(
+                mode,
+                1.0,
+                &layout.keys,
+                layout.led_count,
+                colour,
+                4,
+                2,
+                0,
+                0,
+                false,
+                &base,
+            );
+            assert!(idle.iter().all(|pixel| *pixel == Rgb::BLACK), "{mode} idle");
+            sim.press_led(layout.keys[40].led, 1.0, &layout.keys);
+            let lit = sim.render(
+                mode,
+                1.05,
+                &layout.keys,
+                layout.led_count,
+                colour,
+                4,
+                2,
+                0,
+                0,
+                false,
+                &base,
+            );
+            assert!(lit.iter().any(|pixel| *pixel != Rgb::BLACK), "{mode} press");
+        }
+    }
+
+    #[test]
+    fn roll_is_vertical_rainbow() {
+        let layout = Layout::load().expect("embedded layout");
+        let base = HashMap::new();
+        let colour = Rgb::WHITE;
+        let mut sim = FirmwareSim::new(layout.keys.len());
+        let frame = sim.render(
+            "roll",
+            0.5,
+            &layout.keys,
+            layout.led_count,
+            colour,
+            4,
+            2,
+            0,
+            0,
+            false,
+            &base,
+        );
+        let top_a = layout.keys.iter().find(|key| key.label == "F1").unwrap();
+        let top_b = layout.keys.iter().find(|key| key.label == "F2").unwrap();
+        assert_eq!(frame[top_a.led as usize], frame[top_b.led as usize]);
+        let bottom = layout.keys.iter().find(|key| key.label == "Ctrl").unwrap();
+        assert_ne!(frame[top_a.led as usize], frame[bottom.led as usize]);
+    }
+
+    #[test]
+    fn cartoon_grows_from_center_cluster() {
+        let layout = Layout::load().expect("embedded layout");
+        let base = HashMap::new();
+        let colour = Rgb {
+            r: 255,
+            g: 255,
+            b: 255,
+        };
+        let mut sim = FirmwareSim::new(layout.keys.len());
+        let frame = sim.render(
+            "cartoon",
+            1.0,
+            &layout.keys,
+            layout.led_count,
+            colour,
+            4,
+            2,
+            0,
+            0,
+            false,
+            &base,
+        );
+        let j = layout.keys.iter().find(|key| key.label == "J").unwrap();
+        let esc = layout.keys.iter().find(|key| key.label == "Esc").unwrap();
+        assert!(frame[j.led as usize].luminance() > frame[esc.led as usize].luminance());
     }
 
     #[test]

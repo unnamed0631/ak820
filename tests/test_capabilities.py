@@ -31,7 +31,7 @@ class ModeCapabilityTest(unittest.TestCase):
             ("Clockwise", "Anticlockwise"),
         )
         self.assertEqual(
-            evision.direction_labels("roll"), ("Down to up", "Up to down")
+            evision.direction_labels("roll"), ("Top to bottom", "Bottom to top")
         )
         self.assertEqual(
             evision.direction_labels("speed"), ("Outside in", "Inside out")

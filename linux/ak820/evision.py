@@ -114,7 +114,7 @@ MODE_ALIASES = {
 # areas, not variants.
 DIRECTION_LABELS = {
     0x03: ("Clockwise", "Anticlockwise"),
-    0x0C: ("Down to up", "Up to down"),
+    0x0C: ("Top to bottom", "Bottom to top"),
     0x12: ("Outside in", "Inside out"),
 }
 VARIANT_MODES = frozenset({0x11})

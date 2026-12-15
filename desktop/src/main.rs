@@ -12,7 +12,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use model::{
-    FIRMWARE_MODES, KeyLayout, Layout, PALETTE, Rgb, appearing_effect, firmware_effect_leds,
+    FIRMWARE_MODES, FirmwareSim, KeyLayout, Layout, PALETTE, Rgb, appearing_effect,
     mode_direction_labels, mode_supports_variant, parse_hex,
 };
 use std::collections::{HashMap, HashSet};
@@ -192,6 +192,8 @@ struct Ak820App {
     hex_input: String,
     hex_error: Option<&'static str>,
     hex_focus: FocusHandle,
+    root_focus: FocusHandle,
+    firmware_sim: FirmwareSim,
     all_keys: bool,
     preview_source: PreviewSource,
     effect: &'static str,
@@ -240,6 +242,9 @@ impl Ak820App {
         }
         let colour = Rgb::WHITE;
         let hex_focus = cx.focus_handle();
+        let root_focus = cx.focus_handle();
+        window.focus(&root_focus, cx);
+        let firmware_sim = FirmwareSim::new(layout.keys.len());
         let lighting = Lighting {
             effect: "static".into(),
             speed: 1.0,
@@ -262,6 +267,8 @@ impl Ak820App {
             hex_input: colour.hex(),
             hex_error: None,
             hex_focus,
+            root_focus,
+            firmware_sim,
             all_keys: false,
             preview_source: PreviewSource::Software,
             effect: "static",
@@ -283,7 +290,6 @@ impl Ak820App {
             started: Instant::now(),
             command_tx,
         };
-        let _ = window;
 
         let rx = event_rx;
         cx.spawn(async move |this, cx| {
@@ -482,8 +488,101 @@ impl Ak820App {
         }
     }
 
+    fn trigger_firmware_press(&mut self, led: u16) {
+        if self.preview_source == PreviewSource::Firmware {
+            let t = self.started.elapsed().as_secs_f32();
+            self.firmware_sim.press_led(led, t, &self.layout.keys);
+        }
+    }
+
+    fn led_for_key(&self, key: &str) -> Option<u16> {
+        let normalized = match key.to_ascii_lowercase().as_str() {
+            "escape" => "Esc".to_string(),
+            "backspace" => "BackSpace".to_string(),
+            "capslock" => "CapsLock".to_string(),
+            "pageup" => "PageUp".to_string(),
+            "pagedown" => "PageDown".to_string(),
+            "up" | "arrowup" => "Up".to_string(),
+            "down" | "arrowdown" => "Down".to_string(),
+            "left" | "arrowleft" => "Left".to_string(),
+            "right" | "arrowright" => "Right".to_string(),
+            "return" => "Enter".to_string(),
+            "space" => "Space".to_string(),
+            "delete" => "Delete".to_string(),
+            "home" => "Home".to_string(),
+            "end" => "End".to_string(),
+            "tab" => "Tab".to_string(),
+            "shift" => "Shift".to_string(),
+            "ctrl" | "control" => "Ctrl".to_string(),
+            "alt" | "option" => "Alt".to_string(),
+            "meta" | "super" | "cmd" | "win" => "Win".to_string(),
+            "backquote" => "`".to_string(),
+            "minus" => "-".to_string(),
+            "equal" => "+".to_string(),
+            "bracketleft" => "[".to_string(),
+            "bracketright" => "]".to_string(),
+            "backslash" => "\\\\".to_string(),
+            "semicolon" => ";".to_string(),
+            "quote" => "'".to_string(),
+            "comma" => ",".to_string(),
+            "period" => ".".to_string(),
+            "slash" => "/".to_string(),
+            _ => {
+                let upper = key.to_ascii_uppercase();
+                if upper.len() == 1 && upper.chars().all(|c| c.is_ascii_alphanumeric()) {
+                    upper
+                } else if key.len() == 1 {
+                    key.to_string()
+                } else if upper.is_ascii()
+                    && upper.starts_with('F')
+                    && !upper[1..].is_empty()
+                    && upper[1..].chars().all(|c| c.is_ascii_digit())
+                {
+                    upper
+                } else {
+                    return None;
+                }
+            }
+        };
+        let single_alphanumeric =
+            normalized.len() == 1 && normalized.chars().all(|c| c.is_ascii_alphanumeric());
+        self.layout
+            .keys
+            .iter()
+            .find(|layout_key| {
+                let label = layout_key.display_name();
+                if single_alphanumeric {
+                    label.eq_ignore_ascii_case(&normalized)
+                } else {
+                    label == normalized
+                }
+            })
+            .map(|layout_key| layout_key.led)
+    }
+
+    fn on_root_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.modifiers.control
+            || event.keystroke.modifiers.alt
+            || event.keystroke.modifiers.platform
+        {
+            return;
+        }
+        if self.preview_source == PreviewSource::Firmware {
+            if let Some(led) = self.led_for_key(&event.keystroke.key) {
+                self.trigger_firmware_press(led);
+                cx.notify();
+            }
+        }
+    }
+
     fn on_key_down(&mut self, led: u16, event: &MouseDownEvent, cx: &mut Context<Self>) {
         if event.button == MouseButton::Right {
+            self.trigger_firmware_press(led);
             self.select_only(led);
             self.base.insert(led, Rgb::BLACK);
             self.push_lighting();
@@ -493,6 +592,7 @@ impl Ak820App {
         if event.button != MouseButton::Left {
             return;
         }
+        self.trigger_firmware_press(led);
         if event.modifiers.shift || event.modifiers.control || event.modifiers.platform {
             self.toggle_selected(led);
         } else {
@@ -516,6 +616,7 @@ impl Ak820App {
 
     fn on_key_click(&mut self, led: u16, event: &ClickEvent, cx: &mut Context<Self>) {
         if let ClickEvent::Keyboard(_) = event {
+            self.trigger_firmware_press(led);
             self.select_only(led);
             self.paint_led(led);
             cx.notify();
@@ -1323,7 +1424,7 @@ impl Render for Ak820App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview_time = self.started.elapsed().as_secs_f32();
         let preview_leds = match self.preview_source {
-            PreviewSource::Firmware => firmware_effect_leds(
+            PreviewSource::Firmware => self.firmware_sim.render(
                 FIRMWARE_MODES[self.fw_mode_idx],
                 preview_time,
                 &self.layout.keys,
@@ -1490,6 +1591,8 @@ impl Render for Ak820App {
 
         div()
             .id("root")
+            .track_focus(&self.root_focus)
+            .on_key_down(cx.listener(Self::on_root_key_down))
             .size_full()
             .flex()
             .flex_col()

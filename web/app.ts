@@ -9,7 +9,7 @@ import {
   clamp255,
   directionLabelsForMode,
   effectLeds,
-  firmwareEffectLeds,
+  FirmwareSim,
   legacyFrameReports,
   parseHex,
   supportsVariant,
@@ -74,6 +74,7 @@ interface AppState {
   screenStream: MediaStream | null;
   screenVideo: HTMLVideoElement | null;
   screenCanvas: HTMLCanvasElement | null;
+  firmwareSim: FirmwareSim;
 }
 
 interface Profile {
@@ -162,6 +163,7 @@ const state: AppState = {
   screenStream: null,
   screenVideo: null,
   screenCanvas: null,
+  firmwareSim: new FirmwareSim(0),
 };
 
 // ------------------------------------------------------------------ helpers
@@ -257,6 +259,7 @@ function loadLayout(): void {
   state.ledCount = layout.led_count;
   state.canvas = layout.canvas;
   state.base = new Map(layout.keys.map((key) => [key.led, [235, 240, 255]]));
+  state.firmwareSim = new FirmwareSim(layout.keys.length);
   renderKeyboard();
   renderPalette();
   ui.backendLabel.textContent = `${layout.keys.length} keys · ${layout.led_count} legacy LEDs · ${layout.v2.map_size} V2 slots`;
@@ -285,6 +288,7 @@ function renderKeyboard(): void {
     element.textContent = label.length > 9 ? `${label.slice(0, 8)}…` : label;
     element.addEventListener("pointerdown", (event) => {
       event.preventDefault();
+      triggerFirmwarePress(key.led);
       if (event.shiftKey || event.ctrlKey || event.metaKey) {
         toggleSelected(key.led);
         return;
@@ -296,6 +300,7 @@ function renderKeyboard(): void {
     });
     element.addEventListener("contextmenu", (event) => {
       event.preventDefault();
+      triggerFirmwarePress(key.led);
       selectOnly(key.led);
       state.base.set(key.led, [0, 0, 0]);
       updateKeyColour(key.led, [0, 0, 0], true);
@@ -537,7 +542,7 @@ function previewLoop(): void {
     const now = performance.now() / 1000;
     let leds: RGB[];
     if (state.previewSource === "firmware") {
-      leds = firmwareEffectLeds(
+      leds = state.firmwareSim.render(
         ui.hwMode.value,
         now,
         state.keys,
@@ -1035,6 +1040,57 @@ function blackout(): void {
 }
 
 // ------------------------------------------------------------------ firmware
+function triggerFirmwarePress(led: number): void {
+  if (state.previewSource !== "firmware") return;
+  state.firmwareSim.press(led, performance.now() / 1000, state.keys);
+}
+
+function keyLabelFromEvent(event: KeyboardEvent): string | null {
+  if (event.key.length === 1) return event.key.toUpperCase();
+  switch (event.key) {
+    case "Escape":
+      return "Esc";
+    case "Backspace":
+      return "BackSpace";
+    case "CapsLock":
+      return "CapsLock";
+    case "PageUp":
+      return "PageUp";
+    case "PageDown":
+      return "PageDown";
+    case "ArrowUp":
+      return "Up";
+    case "ArrowDown":
+      return "Down";
+    case "ArrowLeft":
+      return "Left";
+    case "ArrowRight":
+      return "Right";
+    case "Enter":
+      return "Enter";
+    case " ":
+      return "Space";
+    case "Delete":
+      return "Delete";
+    case "Home":
+      return "Home";
+    case "End":
+      return "End";
+    case "Tab":
+      return "Tab";
+    case "Shift":
+      return "Shift";
+    case "Control":
+      return "Ctrl";
+    case "Alt":
+      return "Alt";
+    case "Meta":
+      return "Win";
+    default:
+      return event.key;
+  }
+}
+
 function populateFirmwareModes(): void {
   if (ui.hwMode.options.length) return;
   for (const name of Object.keys(MODES)) {
@@ -1174,6 +1230,18 @@ function wireUi(): void {
   }
   ui.hwRandom.addEventListener("change", markFirmwarePreview);
   ui.hwDirection.addEventListener("change", markFirmwarePreview);
+  window.addEventListener("keydown", (event) => {
+    if (state.previewSource !== "firmware" || event.repeat) return;
+    const target = event.target as HTMLElement | null;
+    if (target && ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    const label = keyLabelFromEvent(event);
+    if (!label) return;
+    const lower = label.toLowerCase();
+    const key = state.keys.find((candidate) =>
+      label.length === 1 ? candidate.label.toLowerCase() === lower : candidate.label === label,
+    );
+    if (key) triggerFirmwarePress(key.led);
+  });
   ui.sendOnce.addEventListener("click", () => void sendOnce());
   ui.stream.addEventListener("click", () => {
     if (state.streaming) void stopStream();

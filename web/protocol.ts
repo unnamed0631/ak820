@@ -120,7 +120,7 @@ export function isEffect(value: string): value is EffectName {
 
 const DIRECTION_LABELS: Record<number, readonly [string, string]> = {
   0x03: ["Clockwise", "Anticlockwise"],
-  0x0c: ["Down to up", "Up to down"],
+  0x0c: ["Top to bottom", "Bottom to top"],
   0x12: ["Outside in", "Inside out"],
 };
 
@@ -319,8 +319,22 @@ export function effectLeds(
   return Array.from({ length: ledCount }, (_, index): RGB => base[index] || [0, 0, 0]);
 }
 
-function scaleRgb(colour: RGB, factor: number): RGB {
-  return [clamp255(colour[0] * factor), clamp255(colour[1] * factor), clamp255(colour[2] * factor)];
+const FIRMWARE_RATE = [2.0, 1.4, 1.0, 0.7, 0.45];
+
+function rgbToF(colour: RGB): [number, number, number] {
+  return [colour[0] / 255, colour[1] / 255, colour[2] / 255];
+}
+
+function hsv01(hue: number, saturation: number, value: number): [number, number, number] {
+  return rgbToF(hsvToRgb(hue * 360, saturation, value));
+}
+
+function scale3(colour: [number, number, number], factor: number): [number, number, number] {
+  return [colour[0] * factor, colour[1] * factor, colour[2] * factor];
+}
+
+function max3(a: [number, number, number], b: [number, number, number]): [number, number, number] {
+  return [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.max(a[2], b[2])];
 }
 
 function hueOf(colour: RGB): number {
@@ -338,202 +352,280 @@ function hueOf(colour: RGB): number {
   return ((hue % 360) + 360) % 360;
 }
 
-function hash01(seed: number): number {
-  let x = (seed + 0x9e3779b9) >>> 0;
-  x ^= x >>> 16;
-  x = Math.imul(x, 0x7feb352d) >>> 0;
-  x ^= x >>> 15;
-  x = Math.imul(x, 0x846ca68b) >>> 0;
-  x ^= x >>> 16;
-  return (x & 0xffffff) / 16777215;
+interface RainDrop {
+  column: number;
+  head: number;
+  speed: number;
+  hue: number;
 }
 
-function firmwareHue(led: number, formula: number, random: boolean): number {
-  if (random) return hash01(led * 37 + 11) * 360;
-  return ((formula % 360) + 360) % 360;
-}
+/** Stateful approximation of the keyboard firmware effects (evision-rgb behaviour). */
+export class FirmwareSim {
+  private lastT = 0;
+  private initialized = false;
+  private mode = "";
+  private pressed: Float32Array;
+  private pressXY: Array<[number, number, number]> = [];
+  private sparks: Float32Array;
+  private sparkColours: RGB[];
+  private drops: RainDrop[] = [];
+  private rng = 0x9e3779b9;
 
-/** Approximate the keyboard's stored light effects for the on-screen preview. */
-export function firmwareEffectLeds(
-  mode: string,
-  t: number,
-  keys: readonly PositionedKey[],
-  ledCount: number,
-  colour: RGB,
-  brightness: number,
-  speed: number,
-  direction: number,
-  variant: number,
-  random: boolean,
-  base: readonly RGB[],
-): RGB[] {
-  const brightnessFactor = Math.max(0, Math.min(4, Math.round(brightness))) / 4;
-  if (brightnessFactor <= 0) return Array.from({ length: ledCount }, (): RGB => [0, 0, 0]);
-  const speedFactors = [0.35, 0.65, 1, 1.5, 2.2];
-  const speedFactor = speedFactors[Math.max(0, Math.min(4, Math.round(speed)))];
-  const time = t * speedFactor;
-  const maxX = Math.max(1, ...keys.map((key) => key.x + key.w));
-  const maxY = Math.max(1, ...keys.map((key) => key.y + key.h));
-  const baseHue = hueOf(colour);
-  const out: RGB[] = Array.from({ length: ledCount }, (): RGB => [0, 0, 0]);
-  const tau = Math.PI * 2;
-  for (const key of keys) {
-    const cx = (key.x + key.w / 2) / maxX;
-    const cy = (key.y + key.h / 2) / maxY;
-    const x = direction === 0 ? cx : 1 - cx;
-    const y = cy;
-    const led = key.led;
-    const keyColour: RGB = random ? hsvToRgb(hash01(led * 37 + 11) * 360, 0.9, 1) : colour;
-    let result: RGB;
-    switch (mode) {
-      case "normal":
-        result = keyColour;
-        break;
-      case "custom":
-        result = base[led] ? ([...base[led]] as RGB) : [0, 0, 0];
-        break;
-      case "breath": {
-        const pulse = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(time * 2));
-        result = scaleRgb(keyColour, pulse);
-        break;
-      }
-      case "spectrum":
-        result = hsvToRgb((x * 180 + y * 90 + time * 42) % 360, 0.9, 0.95);
-        break;
-      case "wave": {
-        const value = 0.3 + 0.7 * (0.5 + 0.5 * Math.sin((x * 2 + y) * tau - time * 2));
-        result = hsvToRgb(
-          firmwareHue(led, x * 240 + time * 36 + baseHue * 0.2, random),
-          0.95,
-          value,
-        );
-        break;
-      }
-      case "roll": {
-        const value = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(x * tau * 2 - time * 3));
-        result = scaleRgb(keyColour, value);
-        break;
-      }
-      case "corrugated": {
-        const value = 0.22 + 0.78 * (0.5 + 0.5 * Math.sin((x * 4 + y * 2) * tau - time * 2.4));
-        result = scaleRgb(keyColour, value);
-        break;
-      }
-      case "cloud": {
-        const cloud = 0.5 + 0.25 * (Math.sin(x * 5 + time * 0.7) + Math.sin(y * 4 - time * 0.5));
-        const value = 0.25 + 0.75 * Math.max(0, Math.min(1, cloud));
-        result = hsvToRgb(
-          firmwareHue(led, baseHue + x * 50 + y * 30 + time * 12, random),
-          0.55,
-          value,
-        );
-        break;
-      }
-      case "serpentine": {
-        const head = ((((time * 0.45) % 1.4) + 1.4) % 1.4) - 0.2;
-        const distance = Math.abs(x + y * 0.25 - head);
-        const value = distance < 0.16 ? 1 - (distance / 0.16) * 0.65 : 0.08;
-        result = hsvToRgb(firmwareHue(led, baseHue + head * 180 + y * 40, random), 0.95, value);
-        break;
-      }
-      case "reaction": {
-        const period = 1.2;
-        const phase = (time * 0.8 + hash01(led * 53 + 7) * period) % period;
-        const value = phase < 0.22 ? 1 - (phase / 0.22) * 0.75 : 0.07;
-        result = hsvToRgb(firmwareHue(led, baseHue + 20 + y * 60, random), 0.85, value);
-        break;
-      }
-      case "ripples": {
-        const distance = Math.hypot(x - 0.5, y - 0.5);
-        const value = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin(distance * 18 - time * 4));
-        result = hsvToRgb(
-          firmwareHue(led, baseHue + distance * 180 + time * 15, random),
-          0.85,
-          value,
-        );
-        break;
-      }
-      case "traverse": {
-        const head = ((((time * 0.35) % 1.3) + 1.3) % 1.3) - 0.15;
-        const distance = Math.abs(x - head);
-        const value = distance < 0.12 ? 1 - (distance / 0.12) * 0.55 : 0.07;
-        result = scaleRgb(keyColour, value);
-        break;
-      }
-      case "stars": {
-        const phase = (time * 0.55 + hash01(led * 71 + 3)) % 1;
-        const value = phase > 0.82 ? (phase - 0.82) / 0.18 : 0.04;
-        result = hsvToRgb(firmwareHue(led, baseHue + 20, random), 0.55, value);
-        break;
-      }
-      case "flowers": {
-        const angle = Math.atan2(y - 0.5, x - 0.5);
-        const distance = Math.hypot(x - 0.5, y - 0.5);
-        const bloom = 0.5 + 0.5 * Math.sin(angle * 6 + time * 1.5);
-        const wave = 0.5 + 0.5 * Math.sin(distance * 12 - time * 2);
-        const value = Math.max(0, Math.min(1, 0.2 + 0.8 * wave * (0.55 + 0.45 * bloom)));
-        result = hsvToRgb(
-          firmwareHue(led, baseHue + (angle * 180) / Math.PI + time * 18, random),
-          0.85,
-          value,
-        );
-        break;
-      }
-      case "cartoon": {
-        const cell = Math.floor(x * 4) + Math.floor(y * 3);
-        const flow = Math.floor(time * 0.8);
-        const hue = ((((cell + flow) * 60) % 360) + 360) % 360;
-        result = hsvToRgb(firmwareHue(led, hue, random), 0.85, 1);
-        break;
-      }
-      case "rain": {
-        const column = Math.floor(x * 8);
-        const columnHash = hash01(column * 29 + 5);
-        const phase = (time * (0.55 + columnHash * 0.75) + columnHash * 7) % 1;
-        const distance = Math.abs(y - phase);
-        const value = Math.max(0, 1 - distance / 0.16) * (0.45 + 0.55 * columnHash);
-        result = hsvToRgb(firmwareHue(led, 190 + 50 * columnHash, random), 0.75, value);
-        break;
-      }
-      case "scan": {
-        const head = ((((time * 0.5) % 1.2) + 1.2) % 1.2) - 0.1;
-        const distance = Math.abs(x - head);
-        const value = Math.max(0, 1 - distance / 0.18);
-        result = hsvToRgb(firmwareHue(led, 200 + 60 * value, random), 0.9, value);
-        break;
-      }
-      case "surmount": {
-        let value: number;
-        switch (Math.max(0, Math.min(3, Math.round(variant)))) {
-          case 0:
-            value = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(x * tau * 4 - time * 2.5));
-            break;
-          case 1:
-            value = Math.floor(x * 6 + time * 0.4) % 2 === 0 ? 1 : 0.16;
-            break;
-          case 2: {
-            const cell = Math.floor(x * 4) + Math.floor(y * 4) + Math.floor(time * 1.5);
-            value = cell % 2 === 0 ? 1 : 0.22;
-            break;
-          }
-          default:
-            value = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin((x + y) * 3 * tau - time * 3));
-        }
-        result = hsvToRgb(firmwareHue(led, baseHue + x * 120 + y * 60, random), 0.85, value);
-        break;
-      }
-      case "speed": {
-        const head = ((((time * 0.6) % 1.3) + 1.3) % 1.3) - 0.15;
-        const distance = Math.abs(x * 0.75 + y * 0.25 - head);
-        const value = Math.max(0, 1 - distance / 0.14);
-        result = scaleRgb(keyColour, 0.12 + 0.88 * value);
-        break;
-      }
-      default:
-        result = keyColour;
-    }
-    result = scaleRgb(result, brightnessFactor);
-    if (led >= 0 && led < out.length) out[led] = result;
+  constructor(keyCount: number) {
+    this.pressed = new Float32Array(keyCount).fill(-1e9);
+    this.sparks = new Float32Array(keyCount);
+    this.sparkColours = Array.from({ length: keyCount }, (): RGB => [255, 255, 255]);
   }
-  return out;
+
+  private rand01(): number {
+    let x = this.rng;
+    x ^= x << 13;
+    x ^= x >>> 17;
+    x ^= x << 5;
+    this.rng = x >>> 0;
+    return this.rng / 4294967295;
+  }
+
+  press(led: number, t: number, keys: readonly PositionedKey[]): void {
+    const index = keys.findIndex((key) => key.led === led);
+    if (index < 0) return;
+    const maxX = Math.max(1, ...keys.map((key) => key.x + key.w));
+    const maxY = Math.max(1, ...keys.map((key) => key.y + key.h));
+    const key = keys[index];
+    const x = (key.x + key.w / 2) / maxX;
+    const yy = ((key.y + key.h / 2) / maxY) * 0.35;
+    this.pressed[index] = t;
+    this.pressXY.push([t, x, yy]);
+    if (this.pressXY.length > 128) this.pressXY.splice(0, this.pressXY.length - 128);
+  }
+
+  render(
+    mode: string,
+    t: number,
+    keys: readonly PositionedKey[],
+    ledCount: number,
+    colour: RGB,
+    brightness: number,
+    speed: number,
+    direction: number,
+    variant: number,
+    random: boolean,
+    base: readonly RGB[],
+  ): RGB[] {
+    if (mode !== this.mode) {
+      this.mode = mode;
+      this.pressed.fill(-1e9);
+      this.pressXY = [];
+      this.drops = [];
+      this.sparks.fill(0);
+      this.sparkColours = Array.from({ length: keys.length }, (): RGB => [255, 255, 255]);
+      this.lastT = t;
+    }
+    if (!this.initialized) {
+      this.initialized = true;
+      this.lastT = t;
+    }
+    const dt = Math.max(0, t - this.lastT);
+    this.lastT = t;
+    const rate = FIRMWARE_RATE[Math.max(0, Math.min(4, Math.round(speed)))];
+    const level = 0.2 + (0.8 * Math.max(0, Math.min(4, Math.round(brightness)))) / 4;
+    const colourF = rgbToF(colour);
+    const hue0 = hueOf(colour) / 360;
+    const colourAt = (useRandom: boolean, k: number): [number, number, number] =>
+      useRandom ? hsv01(hue0 + 0.37 * Math.floor(k), 1, 1) : colourF;
+    const maxX = Math.max(1, ...keys.map((key) => key.x + key.w));
+    const maxY = Math.max(1, ...keys.map((key) => key.y + key.h));
+    const positions = keys.map((key): [number, number, number] => {
+      const x = (key.x + key.w / 2) / maxX;
+      const y = (key.y + key.h / 2) / maxY;
+      return [x, y, y * 0.35];
+    });
+
+    if (mode === "rain") {
+      const chance = dt * 2.5 * rate;
+      if (positions.length && this.rand01() < chance) {
+        const pick = Math.min(positions.length - 1, Math.floor(this.rand01() * positions.length));
+        this.drops.push({
+          column: positions[pick][0],
+          head: -0.05,
+          speed: 0.9 + 0.4 * this.rand01(),
+          hue: this.rand01(),
+        });
+      }
+      for (const drop of this.drops) drop.head += dt * drop.speed * rate;
+      this.drops = this.drops.filter((drop) => drop.head < 1.4);
+    }
+    if (mode === "stars" || mode === "flowers") {
+      const decay = Math.exp(-dt * 2.5 * rate);
+      for (let index = 0; index < this.sparks.length; index++) this.sparks[index] *= decay;
+      const chance = dt * (mode === "stars" ? 0.25 : 0.6) * rate;
+      const randomColours = random || mode === "flowers";
+      for (let index = 0; index < keys.length; index++) {
+        if (this.rand01() < chance) {
+          this.sparks[index] = 1;
+          this.sparkColours[index] = randomColours ? hsv01(this.rand01(), 1, 1) : colourF;
+        }
+      }
+    }
+
+    const out: RGB[] = Array.from({ length: ledCount }, (): RGB => [0, 0, 0]);
+    const tau = Math.PI * 2;
+    for (let index = 0; index < keys.length; index++) {
+      const key = keys[index];
+      const [cx, cy, yy] = positions[index];
+      const x = direction === 1 ? 1 - cx : cx;
+      let result: [number, number, number] = [0, 0, 0];
+      switch (mode) {
+        case "custom":
+          result = rgbToF(base[key.led] || [0, 0, 0]);
+          break;
+        case "normal":
+          result = colourAt(random, (t * rate) / 4);
+          break;
+        case "breath": {
+          const period = 4 / rate;
+          const value = 0.5 - 0.5 * Math.cos((tau * t) / period);
+          result = scale3(colourAt(random, t / period), value);
+          break;
+        }
+        case "corrugated":
+          result = hsv01(x * 0.9 - t * 0.35 * rate, 1, 1);
+          break;
+        case "wave":
+          result = hsv01(x * 0.6 + yy * 0.8 - t * 0.3 * rate, 1, 1);
+          break;
+        case "spectrum":
+          result = hsv01((x + yy) * 0.7 - t * 0.25 * rate, 1, 1);
+          break;
+        case "roll": {
+          const rollY = direction === 1 ? 1 - cy : cy;
+          result = hsv01(rollY * 0.8 - t * 0.3 * rate, 1, 1);
+          break;
+        }
+        case "speed": {
+          const period = 0.7 / rate;
+          const velocity = 1.2 * rate;
+          const current = Math.floor(t / period);
+          let best: [number, number, number] = [0, 0, 0];
+          for (let k = current - 2; k <= current; k++) {
+            if (k < 0) continue;
+            const pos = (t - k * period) * velocity;
+            const band = Math.exp(-Math.pow((x - pos) / 0.06, 2));
+            const pulse = hsv01(hue0 + 0.17 * k, 1, 1);
+            best = max3(best, scale3(pulse, band));
+          }
+          result = best;
+          break;
+        }
+        case "serpentine": {
+          const row = Math.round(cy * 5);
+          const baseX = ((row % 2) + 2) % 2 === 0 ? x : 1 - x;
+          const path = baseX / 6 + row / 6;
+          result = hsv01(path * 1.5 - t * 0.3 * rate, 1, 1);
+          break;
+        }
+        case "cloud": {
+          const n =
+            (Math.sin(x * 6 + t * 0.7 * rate) +
+              Math.sin(yy * 14 - t * 0.5 * rate) +
+              Math.sin((x + yy) * 4 + t * 0.3 * rate)) /
+            3;
+          result = hsv01(0.5 + n * 0.5 + t * 0.05 * rate, 1, 0.6 + 0.4 * Math.abs(n));
+          break;
+        }
+        case "traverse": {
+          for (const [t0, px, py] of this.pressXY) {
+            const age = t - t0;
+            if (age >= 2 || Math.abs(yy - py) >= 0.02) continue;
+            const dx = Math.abs(cx - px);
+            const front = age * 0.9 * rate;
+            const trail = dx <= front ? Math.exp(-(front - dx) / 0.15) : 0;
+            const value = trail * Math.max(0, 1 - age / 2);
+            const col = random ? hsv01(cx * 0.8 + age, 1, 1) : colourF;
+            result = max3(result, scale3(col, value));
+          }
+          break;
+        }
+        case "scan": {
+          const raw = (t * 0.5 * rate) % 2;
+          const pos = raw <= 1 ? raw : 2 - raw;
+          const band = Math.exp(-Math.pow((x - pos) / 0.07, 2));
+          const col = random ? hsv01(t * 0.1, 1, 1) : colourF;
+          result = scale3(col, band);
+          break;
+        }
+        case "cartoon": {
+          const period = 3 / rate;
+          const cycle = Math.floor(t / period);
+          const p = t / period - cycle;
+          const radius = 0.06 + 0.3 * Math.min(1, p / 0.6);
+          const fade = p < 0.6 ? 1 : Math.max(0, 1 - (p - 0.6) / 0.35);
+          const jIndex = keys.findIndex(
+            (candidate) => (candidate as PositionedKey & { label?: string }).label === "J",
+          );
+          const useIndex = jIndex >= 0 ? jIndex : Math.floor(keys.length / 2);
+          const jPos = positions[useIndex] || [0.55, 0.16, 0.16];
+          const d = Math.hypot(cx - jPos[0], yy - jPos[2]);
+          const value = Math.max(0, Math.min(1, 1 - d / radius)) * fade;
+          result = scale3(hsv01(hue0 + 0.23 * cycle + d, 1, 1), value);
+          break;
+        }
+        case "rain": {
+          for (const drop of this.drops) {
+            if (Math.abs(cx - drop.column) >= 0.04) continue;
+            const above = drop.head - cy;
+            if (above < -0.05 || above >= 0.35) continue;
+            const value = Math.exp(-Math.max(above, 0) / 0.12);
+            const col = random ? hsv01(drop.hue, 1, 1) : colourF;
+            result = max3(result, scale3(col, value));
+          }
+          break;
+        }
+        case "stars":
+        case "flowers": {
+          const spark = this.sparks[index] ?? 0;
+          const col = this.sparkColours[index] ?? colourF;
+          result = scale3(col, spark);
+          break;
+        }
+        case "surmount": {
+          const v = Math.max(0, Math.min(3, Math.round(variant)));
+          if (v === 0) result = [1, 0.6, 0.75];
+          else if (v === 1)
+            result = [(colourF[0] + 1) / 2, (colourF[1] + 1) / 2, (colourF[2] + 1) / 2];
+          else if (v === 2) result = scale3(colourF, 0.55);
+          else result = colourF;
+          break;
+        }
+        case "reaction":
+        case "ripples": {
+          const pressed = this.pressed[index] ?? -1e9;
+          const flash = Math.exp(-Math.max(t - pressed, 0) * 2.5 * rate);
+          let frame = scale3(colourAt(random, t), flash);
+          if (mode === "ripples") {
+            for (const [t0, px, py] of this.pressXY) {
+              const age = t - t0;
+              if (age >= 1.5) continue;
+              const d = Math.hypot(cx - px, yy - py);
+              const ring =
+                Math.exp(-Math.pow((d - age * 0.9 * rate) / 0.06, 2)) * Math.max(0, 1 - age / 1.5);
+              frame = max3(frame, scale3(colourAt(random, t), ring));
+            }
+          }
+          result = frame;
+          break;
+        }
+        default:
+          result = colourF;
+      }
+      if (key.led >= 0 && key.led < out.length) {
+        out[key.led] = [
+          clamp255(Math.max(0, Math.min(1, result[0] * level)) * 255),
+          clamp255(Math.max(0, Math.min(1, result[1] * level)) * 255),
+          clamp255(Math.max(0, Math.min(1, result[2] * level)) * 255),
+        ];
+      }
+    }
+    return out;
+  }
 }
