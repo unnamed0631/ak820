@@ -16,8 +16,8 @@ revision (`320F:505B`) and the legacy 17-byte revision (`0C45:1007`).
 
 - **Per-key painting** on the 75% AK820 layout with palettes, hex colours,
   brightness, selection and drag painting.
-- **Software effects**: static, rainbow, wave, breathe, scan, average screen
-  colour, off.
+- **Software effects**: static, rainbow, wave, breathe, scan, off; desktop also
+  has an average-screen-colour effect.
 - **Firmware effects** for EVision V2: all 19 modes with live preview,
   brightness, speed, direction, variants and random colour. Apply writes the
   effect to the keyboard.
@@ -81,9 +81,9 @@ bun run dev
 ```
 
 Build static files with `bun run build` (output in `web/dist/`). The web app
-mirrors the desktop feature set: painting, software effects including average
-screen colour (browser screen-share permission required), firmware-effect
-preview simulation, V2 firmware writes, profiles and live streaming.
+mirrors the desktop feature set: painting, software effects, firmware-effect
+preview simulation, V2 firmware writes, profiles and live streaming. Screen
+colour capture is desktop-only.
 
 ## CLI
 
@@ -115,18 +115,6 @@ cd web
 bun run typecheck
 bun test
 bun run build
-```
-
-## Project layout
-
-```text
-desktop/                 Rust + GPUI desktop app
-linux/ak820/             Python CLI, hidraw/protocol drivers, screen capture
-web/                     TypeScript WebHID app (Vite+ / Tailwind + SCSS)
-data/layout.json         Canonical 82-key layout, LED and V2 slot map
-tests/                   Python tests
-tools/                   Layout extraction helpers
-docs/                    App screenshots
 ```
 
 ## Notes

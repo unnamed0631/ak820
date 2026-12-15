@@ -16,6 +16,7 @@ use model::{
     mode_direction_labels, mode_supports_variant, parse_hex,
 };
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
@@ -89,7 +90,7 @@ fn action_button(
         .aria_label(label.clone())
         .focusable()
         .tab_stop(true)
-        .focus_visible(move |style| style.border_color(rgb(FOCUS)))
+        .focus(move |style| style.border_color(rgb(FOCUS)))
         .when(enabled, |element| {
             element
                 .cursor_pointer()
@@ -117,7 +118,7 @@ fn step_button(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
         .aria_label(label)
         .focusable()
         .tab_stop(true)
-        .focus_visible(|style| style.border_color(rgb(FOCUS)))
+        .focus(|style| style.border_color(rgb(FOCUS)))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(0x2A2F3A)))
         .active(|style| style.opacity(0.8))
@@ -137,6 +138,30 @@ fn muted(text: impl Into<SharedString>) -> Div {
         .text_size(px(12.))
         .text_color(rgb(MUTED))
         .child(text.into())
+}
+
+/// Make a button respond immediately on mouse press and on keyboard activation.
+/// Handling mouse-down directly avoids focus/click-state glitches where a
+/// Tab-focused button ignores mouse clicks.
+fn on_press(
+    element: Stateful<Div>,
+    cx: &mut Context<Ak820App>,
+    handler: impl Fn(&mut Ak820App, &mut Context<Ak820App>) + 'static,
+) -> Stateful<Div> {
+    let handler = Rc::new(handler);
+    let mouse_handler = handler.clone();
+    element
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                mouse_handler(this, cx);
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if matches!(event, ClickEvent::Keyboard(_)) {
+                handler(this, cx);
+            }
+        }))
 }
 
 fn section(inner: impl IntoElement, last: bool) -> Div {
@@ -304,10 +329,12 @@ impl Ak820App {
                             app.handle_event(event);
                             got_event = true;
                         }
-                        if got_event
-                            || app.streaming
-                            || app.preview_source == PreviewSource::Firmware
-                            || app.effect != "static"
+                        let firmware_animated = app.preview_source == PreviewSource::Firmware
+                            && !matches!(
+                                FIRMWARE_MODES[app.fw_mode_idx],
+                                "normal" | "custom" | "surmount"
+                            );
+                        if got_event || app.streaming || firmware_animated || app.effect != "static"
                         {
                             cx.notify();
                         }
@@ -784,8 +811,10 @@ impl Ak820App {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(step_button(format!("{id_base}-dec"), "−").on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.adjust(down, cx)),
+                    .child(on_press(
+                        step_button(format!("{id_base}-dec"), "−"),
+                        cx,
+                        move |this, cx| this.adjust(down, cx),
                     ))
                     .child(
                         div()
@@ -796,8 +825,10 @@ impl Ak820App {
                             .text_color(rgb(TEXT))
                             .child(value),
                     )
-                    .child(step_button(format!("{id_base}-inc"), "+").on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.adjust(up, cx)),
+                    .child(on_press(
+                        step_button(format!("{id_base}-inc"), "+"),
+                        cx,
+                        move |this, cx| this.adjust(up, cx),
                     )),
             )
     }
@@ -810,7 +841,7 @@ impl Ak820App {
         on: bool,
         action: Toggle,
     ) -> Stateful<Div> {
-        div()
+        let element = div()
             .id(id)
             .flex()
             .items_center()
@@ -824,9 +855,8 @@ impl Ak820App {
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
             .focusable()
             .tab_stop(true)
-            .focus_visible(|style| style.border_color(rgb(FOCUS)))
+            .focus(|style| style.border_color(rgb(FOCUS)))
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(action, cx)))
             .child(
                 div()
                     .flex()
@@ -841,7 +871,8 @@ impl Ak820App {
                     .text_color(rgb(0xFFFFFF))
                     .child(if on { "✓" } else { "" }),
             )
-            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label))
+            .child(div().text_size(px(12.)).text_color(rgb(MUTED)).child(label));
+        on_press(element, cx, move |this, cx| this.toggle(action, cx))
     }
 
     fn render_key(
@@ -896,7 +927,7 @@ impl Ak820App {
             })
             .focusable()
             .tab_stop(true)
-            .focus_visible(|style| style.border_color(rgb(0xFFFFFF)))
+            .focus(|style| style.border_color(rgb(0xFFFFFF)))
             .hover(|style| style.opacity(0.9))
             .on_mouse_down(
                 MouseButton::Left,
@@ -961,7 +992,7 @@ impl Ak820App {
                     .child(status_label),
             )
             .child(muted(device_lines))
-            .child(
+            .child(on_press(
                 action_button(
                     "refresh",
                     if connected {
@@ -975,11 +1006,12 @@ impl Ak820App {
                         ButtonKind::Primary
                     },
                     true,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                ),
+                cx,
+                |this, _| {
                     let _ = this.command_tx.send(Command::Refresh);
-                })),
-            );
+                },
+            ));
         if self.device.is_none() {
             device_section = device_section.child(muted(
                 "If the AK820 is connected, install linux/60-ak820.rules and reload udev, then scan again.",
@@ -1026,7 +1058,7 @@ impl Ak820App {
                             .text_size(px(13.))
                             .text_color(rgb(TEXT))
                             .track_focus(&self.hex_focus)
-                            .focus_visible(|style| style.border_color(rgb(FOCUS)))
+                            .focus(|style| style.border_color(rgb(FOCUS)))
                             .cursor(CursorStyle::IBeam)
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -1038,20 +1070,19 @@ impl Ak820App {
                             .on_key_down(cx.listener(Self::on_hex_key))
                             .child(self.hex_input.clone()),
                     )
-                    .child(
-                        action_button("paint", "Paint", ButtonKind::Strong, true).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                if let Some(colour) = parse_hex(&this.hex_input) {
-                                    this.set_colour(colour);
-                                    this.apply_colour(cx);
-                                } else {
-                                    this.hex_error =
-                                        Some("Use a 6-digit hex colour such as #ff2d55.");
-                                    cx.notify();
-                                }
-                            }),
-                        ),
-                    ),
+                    .child(on_press(
+                        action_button("paint", "Paint", ButtonKind::Strong, true),
+                        cx,
+                        |this, cx| {
+                            if let Some(colour) = parse_hex(&this.hex_input) {
+                                this.set_colour(colour);
+                                this.apply_colour(cx);
+                            } else {
+                                this.hex_error = Some("Use a 6-digit hex colour such as #ff2d55.");
+                                cx.notify();
+                            }
+                        },
+                    )),
             );
         if let Some(error) = self.hex_error {
             colour_section =
@@ -1060,7 +1091,7 @@ impl Ak820App {
         let mut swatches = Vec::new();
         for (index, colour) in PALETTE.iter().enumerate() {
             let colour = *colour;
-            swatches.push(
+            swatches.push(on_press(
                 div()
                     .id(("swatch", index))
                     .size(px(34.))
@@ -1076,14 +1107,15 @@ impl Ak820App {
                     .aria_label(format!("Use colour {}", colour.hex()))
                     .focusable()
                     .tab_stop(true)
-                    .focus_visible(|style| style.border_color(rgb(0xFFFFFF)))
+                    .focus(|style| style.border_color(rgb(0xFFFFFF)))
                     .cursor_pointer()
-                    .hover(|style| style.border_color(rgb(0xD8DEE8)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_colour(colour);
-                        cx.notify();
-                    })),
-            );
+                    .hover(|style| style.border_color(rgb(0xD8DEE8))),
+                cx,
+                move |this, cx| {
+                    this.set_colour(colour);
+                    cx.notify();
+                },
+            ));
         }
         colour_section = colour_section
             .child(div().flex().flex_wrap().gap(px(6.)).children(swatches))
@@ -1119,29 +1151,30 @@ impl Ak820App {
             .map(|(index, (value, label))| {
                 let value = *value;
                 let active = self.effect == value;
-                action_button(("effect", index), *label, ButtonKind::Default, true)
-                    .h(px(30.))
-                    .px(px(9.))
-                    .text_size(px(12.))
-                    .when(
-                        active && self.preview_source == PreviewSource::Software,
-                        |element| {
-                            element
-                                .bg(rgb(ACCENT))
-                                .border_color(rgb(ACCENT))
-                                .text_color(rgb(0xFFFFFF))
-                        },
-                    )
-                    .aria_toggled(
-                        if active && self.preview_source == PreviewSource::Software {
-                            Toggled::True
-                        } else {
-                            Toggled::False
-                        },
-                    )
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.set_effect(value, cx)),
-                    )
+                on_press(
+                    action_button(("effect", index), *label, ButtonKind::Default, true)
+                        .h(px(30.))
+                        .px(px(9.))
+                        .text_size(px(12.))
+                        .when(
+                            active && self.preview_source == PreviewSource::Software,
+                            |element| {
+                                element
+                                    .bg(rgb(ACCENT))
+                                    .border_color(rgb(ACCENT))
+                                    .text_color(rgb(0xFFFFFF))
+                            },
+                        )
+                        .aria_toggled(
+                            if active && self.preview_source == PreviewSource::Software {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            },
+                        ),
+                    cx,
+                    move |this, cx| this.set_effect(value, cx),
+                )
             })
             .collect();
         let mut effect_section = div()
@@ -1225,11 +1258,11 @@ impl Ak820App {
                                 .flex()
                                 .items_center()
                                 .gap(px(6.))
-                                .child(step_button("fw-mode-prev", "‹").on_click(cx.listener(
-                                    |this, _: &ClickEvent, _, cx| {
-                                        this.adjust(Adjust::FwModePrev, cx)
-                                    },
-                                )))
+                                .child(on_press(
+                                    step_button("fw-mode-prev", "‹"),
+                                    cx,
+                                    |this, cx| this.adjust(Adjust::FwModePrev, cx),
+                                ))
                                 .child(
                                     div()
                                         .min_w(px(96.))
@@ -1238,11 +1271,11 @@ impl Ak820App {
                                         .text_color(rgb(TEXT))
                                         .child(mode_name.to_string()),
                                 )
-                                .child(step_button("fw-mode-next", "›").on_click(cx.listener(
-                                    |this, _: &ClickEvent, _, cx| {
-                                        this.adjust(Adjust::FwModeNext, cx)
-                                    },
-                                ))),
+                                .child(on_press(
+                                    step_button("fw-mode-next", "›"),
+                                    cx,
+                                    |this, cx| this.adjust(Adjust::FwModeNext, cx),
+                                )),
                         ),
                 )
                 .child(self.stepper_row(
@@ -1288,15 +1321,16 @@ impl Ak820App {
                     self.fw_random,
                     Toggle::FirmwareRandom,
                 ))
-                .child(
+                .child(on_press(
                     action_button(
                         "apply-firmware",
                         "Apply firmware effect",
                         ButtonKind::Strong,
                         true,
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.apply_firmware(cx))),
-                );
+                    ),
+                    cx,
+                    |this, cx| this.apply_firmware(cx),
+                ));
         } else {
             firmware_section = firmware_section.child(muted(
                 "Connect an EVision V2 keyboard to write firmware effects.",
@@ -1309,27 +1343,28 @@ impl Ak820App {
             .flex_col()
             .gap(px(8.))
             .child(section_title("Actions"))
-            .child(
-                action_button("send-once", "Send one frame", ButtonKind::Strong, true).on_click(
-                    cx.listener(|this, _: &ClickEvent, _, _| {
-                        let _ = this.command_tx.send(Command::SendOnce);
-                    }),
-                ),
-            )
-            .child(
+            .child(on_press(
+                action_button("send-once", "Send one frame", ButtonKind::Strong, true),
+                cx,
+                |this, _| {
+                    let _ = this.command_tx.send(Command::SendOnce);
+                },
+            ))
+            .child(on_press(
                 action_button(
                     "store",
                     "Store per-key colours (V2)",
                     ButtonKind::Default,
                     v2,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                ),
+                cx,
+                |this, _| {
                     if this.is_v2() {
                         let _ = this.command_tx.send(Command::Store);
                     }
-                })),
-            )
-            .child(
+                },
+            ))
+            .child(on_press(
                 action_button(
                     "stream",
                     if self.streaming {
@@ -1342,56 +1377,60 @@ impl Ak820App {
                 )
                 .when(self.streaming, |element| {
                     element.border_color(rgb(ACCENT)).text_color(rgb(0xFFFFFF))
-                })
-                .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
+                }),
+                cx,
+                |this, _| {
                     let command = if this.streaming {
                         Command::StopStream
                     } else {
                         Command::StartStream
                     };
                     let _ = this.command_tx.send(command);
-                })),
-            )
+                },
+            ))
             .child(
                 div()
                     .flex()
                     .gap(px(6.))
-                    .child(
+                    .child(on_press(
                         action_button("blackout", "Blackout", ButtonKind::Default, true)
                             .flex_1()
                             .px(px(6.))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.blackout(cx))),
-                    )
-                    .child(
+                            .text_size(px(12.)),
+                        cx,
+                        |this, cx| this.blackout(cx),
+                    ))
+                    .child(on_press(
                         action_button("save", "Save profile", ButtonKind::Default, true)
                             .flex_1()
                             .px(px(6.))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                                let colors: Vec<(u16, Rgb)> = this
-                                    .layout
-                                    .keys
-                                    .iter()
-                                    .map(|key| {
-                                        (
-                                            key.led,
-                                            this.base.get(&key.led).copied().unwrap_or(Rgb::BLACK),
-                                        )
-                                    })
-                                    .collect();
-                                let _ = this.command_tx.send(Command::SaveProfile(colors));
-                            })),
-                    )
-                    .child(
+                            .text_size(px(12.)),
+                        cx,
+                        |this, _| {
+                            let colors: Vec<(u16, Rgb)> = this
+                                .layout
+                                .keys
+                                .iter()
+                                .map(|key| {
+                                    (
+                                        key.led,
+                                        this.base.get(&key.led).copied().unwrap_or(Rgb::BLACK),
+                                    )
+                                })
+                                .collect();
+                            let _ = this.command_tx.send(Command::SaveProfile(colors));
+                        },
+                    ))
+                    .child(on_press(
                         action_button("load", "Load profile", ButtonKind::Default, true)
                             .flex_1()
                             .px(px(6.))
-                            .text_size(px(12.))
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, _| {
-                                let _ = this.command_tx.send(Command::LoadProfile);
-                            })),
-                    ),
+                            .text_size(px(12.)),
+                        cx,
+                        |this, _| {
+                            let _ = this.command_tx.send(Command::LoadProfile);
+                        },
+                    )),
             );
         sections.push(actions_section);
 

@@ -66,14 +66,6 @@ interface AppState {
   painting: boolean;
   previewSource: "software" | "firmware";
   firmwareEnabled: boolean;
-  screenDisplay: RGB;
-  screenFrom: RGB;
-  screenTarget: RGB;
-  screenFadeStart: number;
-  screenLastCapture: number;
-  screenStream: MediaStream | null;
-  screenVideo: HTMLVideoElement | null;
-  screenCanvas: HTMLCanvasElement | null;
   firmwareSim: FirmwareSim;
 }
 
@@ -111,8 +103,6 @@ const ui = {
   brightness: byId<HTMLInputElement>("brightness"),
   brightnessValue: byId<HTMLSpanElement>("brightness-value"),
   effect: byId<HTMLSelectElement>("effect"),
-  screenIntervalRow: byId<HTMLDivElement>("screen-interval-row"),
-  screenInterval: byId<HTMLInputElement>("screen-interval"),
   speed: byId<HTMLInputElement>("speed"),
   speedValue: byId<HTMLSpanElement>("speed-value"),
   fps: byId<HTMLInputElement>("fps"),
@@ -155,14 +145,6 @@ const state: AppState = {
   painting: false,
   previewSource: "software",
   firmwareEnabled: false,
-  screenDisplay: [0, 0, 0],
-  screenFrom: [0, 0, 0],
-  screenTarget: [0, 0, 0],
-  screenFadeStart: 0,
-  screenLastCapture: -Infinity,
-  screenStream: null,
-  screenVideo: null,
-  screenCanvas: null,
   firmwareSim: new FirmwareSim(0),
 };
 
@@ -426,117 +408,6 @@ function applyColour(): void {
   log(`painted ${targets.length} key(s) ${toHex(state.colour)}`);
 }
 
-function blendRgb(from: RGB, to: RGB, alpha: number): RGB {
-  const mix = (a: number, b: number) => clamp255(a + (b - a) * alpha);
-  return [mix(from[0], to[0]), mix(from[1], to[1]), mix(from[2], to[2])];
-}
-
-function updateScreenAverage(now: number): void {
-  const video = state.screenVideo;
-  const canvas = state.screenCanvas;
-  const interval = Math.max(0.1, Math.min(10, Number(ui.screenInterval.value) || 1));
-  if (video && canvas && video.readyState >= 2 && now - state.screenLastCapture >= interval) {
-    state.screenLastCapture = now;
-    const context = canvas.getContext("2d", { willReadFrequently: true });
-    if (context) {
-      context.drawImage(video, 0, 0, 16, 9);
-      const data = context.getImageData(0, 0, 16, 9).data;
-      let red = 0;
-      let green = 0;
-      let blue = 0;
-      let count = 0;
-      for (let index = 0; index < data.length; index += 4) {
-        red += data[index];
-        green += data[index + 1];
-        blue += data[index + 2];
-        count++;
-      }
-      if (count > 0) {
-        const target: RGB = [
-          Math.round(red / count),
-          Math.round(green / count),
-          Math.round(blue / count),
-        ];
-        if (target.some((channel, index) => channel !== state.screenTarget[index])) {
-          state.screenFrom = [...state.screenDisplay];
-          state.screenTarget = target;
-          state.screenFadeStart = now;
-        }
-      }
-    }
-  }
-  const fade = Math.max(0.3, Math.min(1, interval));
-  const alpha = Math.max(0, Math.min(1, (now - state.screenFadeStart) / fade));
-  if (alpha >= 1) {
-    state.screenDisplay = [...state.screenTarget];
-    state.screenFrom = [...state.screenTarget];
-  } else {
-    state.screenDisplay = blendRgb(state.screenFrom, state.screenTarget, alpha);
-  }
-}
-
-async function startScreenCapture(): Promise<void> {
-  if (state.screenStream) return;
-  if (!navigator.mediaDevices?.getDisplayMedia) {
-    log("screen capture is not supported in this browser");
-    ui.effect.value = "static";
-    syncEffectControls();
-    return;
-  }
-  try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 5 }, width: { ideal: 320 }, height: { ideal: 180 } },
-      audio: false,
-    });
-    if (ui.effect.value !== "screen") {
-      for (const track of stream.getTracks()) track.stop();
-      return;
-    }
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    video.muted = true;
-    video.playsInline = true;
-    await video.play();
-    state.screenStream = stream;
-    state.screenVideo = video;
-    state.screenCanvas ??= document.createElement("canvas");
-    state.screenCanvas.width = 16;
-    state.screenCanvas.height = 9;
-    state.screenLastCapture = -Infinity;
-    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
-      stopScreenCapture();
-      if (ui.effect.value === "screen") {
-        ui.effect.value = "static";
-        syncEffectControls();
-        log("screen capture stopped");
-      }
-    });
-    log("screen capture started");
-  } catch (error) {
-    log(`screen capture failed: ${errorMessage(error)}`);
-    if (ui.effect.value === "screen") {
-      ui.effect.value = "static";
-      syncEffectControls();
-    }
-  }
-}
-
-function stopScreenCapture(): void {
-  state.screenStream?.getTracks().forEach((track) => track.stop());
-  state.screenStream = null;
-  if (state.screenVideo) {
-    state.screenVideo.srcObject = null;
-    state.screenVideo = null;
-  }
-}
-
-function syncEffectControls(): void {
-  const screen = ui.effect.value === "screen";
-  ui.screenIntervalRow.hidden = !screen;
-  if (screen) void startScreenCapture();
-  else stopScreenCapture();
-}
-
 function previewLoop(): void {
   try {
     const now = performance.now() / 1000;
@@ -555,9 +426,6 @@ function previewLoop(): void {
         ui.hwRandom.checked,
         baseArray(),
       );
-    } else if (ui.effect.value === "screen") {
-      updateScreenAverage(now);
-      leds = Array.from({ length: state.ledCount }, (): RGB => [...state.screenDisplay]);
     } else {
       leds = effectLeds(
         ui.effect.value,
@@ -922,9 +790,6 @@ async function sendLegacyReport(report: Bytes): Promise<void> {
 
 // --------------------------------------------------------------------- frames
 function currentLeds(): RGB[] {
-  if (ui.effect.value === "screen") {
-    return Array.from({ length: state.ledCount }, (): RGB => [...state.screenDisplay]);
-  }
   return effectLeds(
     ui.effect.value,
     performance.now() / 1000,
@@ -1214,12 +1079,6 @@ function wireUi(): void {
   ui.speedValue.textContent = `${Number(ui.speed.value).toFixed(1)}×`;
   ui.effect.addEventListener("change", () => {
     markSoftwarePreview();
-    syncEffectControls();
-  });
-  ui.screenInterval.addEventListener("change", () => {
-    const value = Math.max(0.1, Math.min(10, Number(ui.screenInterval.value) || 1));
-    ui.screenInterval.value = String(value);
-    state.screenLastCapture = -Infinity;
   });
   ui.hwMode.addEventListener("change", () => {
     updateHwModeCaps();
@@ -1258,7 +1117,6 @@ function wireUi(): void {
     ui.file.value = "";
   });
   setFirmwareEnabled(false);
-  ui.screenIntervalRow.hidden = ui.effect.value !== "screen";
   updateFirmwareHint();
   setColour([255, 255, 255]);
   refreshSelection();

@@ -111,7 +111,7 @@ export const MODE_NAMES = Object.fromEntries(
   Object.entries(MODES).map(([name, id]) => [id, name]),
 ) as Record<number, string>;
 
-export const EFFECTS = ["static", "rainbow", "wave", "breathe", "scan", "screen", "off"] as const;
+export const EFFECTS = ["static", "rainbow", "wave", "breathe", "scan", "off"] as const;
 export type EffectName = (typeof EFFECTS)[number];
 
 export function isEffect(value: string): value is EffectName {

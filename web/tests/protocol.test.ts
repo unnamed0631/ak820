@@ -166,7 +166,7 @@ describe("software effects", () => {
       ),
     ).toBe(true);
     expect(EFFECTS).toContain("rainbow");
-    expect(EFFECTS).toContain("screen");
+    expect(EFFECTS).not.toContain("screen");
   });
 });
 
